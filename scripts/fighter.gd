@@ -102,6 +102,8 @@ var _charge_glow: MeshInstance3D
 var _final_aura: MeshInstance3D
 var _aura_timer := 0.0
 var _mats: Array = [] # ShaderMaterial con rim + magullado
+var _last_bruise := -1.0
+var _last_flash := -1.0
 var _stars: Node3D = null
 const RIM_SHADER := """
 shader_type spatial;
@@ -961,9 +963,13 @@ func _animate(delta: float, move_dir: Vector3) -> void:
 	model.scale = Vector3.ONE * pop
 	# Magullado según %: tinte rojizo progresivo + destello al impactar.
 	var bruise := clampf((percent - 35.0) / 110.0, 0.0, 1.0)
-	for m in _mats:
-		(m as ShaderMaterial).set_shader_parameter("bruise", bruise)
-		(m as ShaderMaterial).set_shader_parameter("flash", clampf(_flash * 3.0, 0.0, 1.0))
+	var flash_v := clampf(_flash * 3.0, 0.0, 1.0)
+	if absf(bruise - _last_bruise) > 0.01 or absf(flash_v - _last_flash) > 0.02:
+		_last_bruise = bruise
+		_last_flash = flash_v
+		for m in _mats:
+			(m as ShaderMaterial).set_shader_parameter("bruise", bruise)
+			(m as ShaderMaterial).set_shader_parameter("flash", flash_v)
 	# Burbuja de escudo: encoge según se desgasta y parpadea al límite.
 	if _shield_bubble != null:
 		_shield_bubble.visible = shielding
@@ -998,17 +1004,25 @@ func _animate(delta: float, move_dir: Vector3) -> void:
 
 # ---------------------------------------------------------------- modelos --
 
+var _mat_cache := {}
+static var _rim_shader: Shader
+
 func _mat(color: Color) -> ShaderMaterial:
 	# Rim light barato (fresnel) + tinte de magullado, sin efectos caros.
+	# Shader y materiales compartidos por color dentro del luchador.
+	if _mat_cache.has(color):
+		return _mat_cache[color]
+	if _rim_shader == null:
+		_rim_shader = Shader.new()
+		_rim_shader.code = RIM_SHADER
 	var m := ShaderMaterial.new()
-	var sh := Shader.new()
-	sh.code = RIM_SHADER
-	m.shader = sh
+	m.shader = _rim_shader
 	m.set_shader_parameter("albedo", color)
 	var rim := accent.lerp(Color(0.75, 0.88, 1.0), 0.55)
 	m.set_shader_parameter("rim_color", rim)
 	m.set_shader_parameter("rim_strength", 0.5)
 	_mats.append(m)
+	_mat_cache[color] = m
 	return m
 
 
@@ -1028,8 +1042,8 @@ func _sphere(r: float) -> SphereMesh:
 	var s := SphereMesh.new()
 	s.radius = r
 	s.height = r * 2.0
-	s.radial_segments = 20
-	s.rings = 14
+	s.radial_segments = 14
+	s.rings = 10
 	return s
 
 
@@ -1043,7 +1057,7 @@ func _capsule(r: float, h: float) -> CapsuleMesh:
 	var c := CapsuleMesh.new()
 	c.radius = r
 	c.height = h
-	c.radial_segments = 14
+	c.radial_segments = 10
 	return c
 
 
@@ -1052,7 +1066,7 @@ func _cylinder(r_top: float, r_bottom: float, h: float) -> CylinderMesh:
 	c.top_radius = r_top
 	c.bottom_radius = r_bottom
 	c.height = h
-	c.radial_segments = 18
+	c.radial_segments = 12
 	return c
 
 
@@ -1060,8 +1074,8 @@ func _torus(inner: float, outer: float) -> TorusMesh:
 	var t := TorusMesh.new()
 	t.inner_radius = inner
 	t.outer_radius = outer
-	t.rings = 24
-	t.ring_segments = 10
+	t.rings = 16
+	t.ring_segments = 8
 	return t
 
 

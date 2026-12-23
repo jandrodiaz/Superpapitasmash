@@ -34,6 +34,7 @@ var clouds: Array = []
 var river_strips: Array = []
 var touch_buttons: Dictionary = {}
 var touch_layer: CanvasLayer
+var _stage_root: Node3D
 var camera: Camera3D
 var state := "menu" # menu, fight, over
 var player_char := "banana"
@@ -99,6 +100,9 @@ var _slowmo_timer := 0.0
 var _time_factor := 1.0
 var _trails: Array = []
 var _impact_test := false
+var _bench_mode := false
+var _bench_time := 0.0
+var _bench_frames := 0
 var last_hitstop := 0.0
 var hit_count := 0
 
@@ -106,6 +110,7 @@ var hit_count := 0
 func _ready() -> void:
 	_build_environment()
 	_build_stage()
+	_stage_no_shadows(_stage_root)
 	_build_camera()
 	_build_hud()
 	_build_touch_controls()
@@ -135,6 +140,9 @@ func _ready() -> void:
 		_test_mode = true
 		_gameplay_test = true
 		start_match("papita")
+	if "--smash-bench" in OS.get_cmdline_user_args():
+		_bench_mode = true
+		start_match("papita")
 	if "--smash-stage-test" in OS.get_cmdline_user_args():
 		_test_mode = true
 		_stage_test = true
@@ -143,10 +151,17 @@ func _ready() -> void:
 
 # ------------------------------------------------------------ construcción --
 
+var _mat_cache := {}
+var _tex_mat_cache := {}
+
 func _mat(color: Color) -> StandardMaterial3D:
+	# Materiales compartidos por color: cientos de piezas, pocos materiales.
+	if _mat_cache.has(color):
+		return _mat_cache[color]
 	var m := StandardMaterial3D.new()
 	m.albedo_color = color
 	m.roughness = 0.8
+	_mat_cache[color] = m
 	return m
 
 
@@ -169,8 +184,8 @@ func _add_sphere(parent: Node3D, r: float, pos: Vector3, color: Color,
 	var mesh := SphereMesh.new()
 	mesh.radius = r
 	mesh.height = r * 2.0
-	mesh.radial_segments = 20
-	mesh.rings = 12
+	mesh.radial_segments = 12
+	mesh.rings = 8
 	mi.mesh = mesh
 	mi.position = pos
 	mi.scale = scl
@@ -180,13 +195,13 @@ func _add_sphere(parent: Node3D, r: float, pos: Vector3, color: Color,
 
 
 func _noise_texture(base: Color, dark: Color, light: Color, freq := 0.06, seed_v := 7) -> ImageTexture:
-	var img := Image.create(256, 256, false, Image.FORMAT_RGB8)
+	var img := Image.create(128, 128, false, Image.FORMAT_RGB8)
 	var noise := FastNoiseLite.new()
 	noise.seed = seed_v
 	noise.frequency = freq
 	noise.noise_type = FastNoiseLite.TYPE_SIMPLEX
-	for y in 256:
-		for x in 256:
+	for y in 128:
+		for x in 128:
 			var n := noise.get_noise_2d(float(x), float(y)) * 0.5 + 0.5
 			var grain := fmod(float(x * 37 + y * 91), 23.0) / 23.0 * 0.08
 			var c := dark.lerp(light, n).lerp(base, 0.45)
@@ -195,11 +210,15 @@ func _noise_texture(base: Color, dark: Color, light: Color, freq := 0.06, seed_v
 
 
 func _tex_mat(tex: Texture2D, uv_scale := 3.0, rough := 0.85) -> StandardMaterial3D:
+	var key := str(tex.get_instance_id(), ":", uv_scale)
+	if _tex_mat_cache.has(key):
+		return _tex_mat_cache[key]
 	var m := StandardMaterial3D.new()
 	m.albedo_texture = tex
 	m.uv1_scale = Vector3(uv_scale, uv_scale, uv_scale)
 	m.roughness = rough
 	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	_tex_mat_cache[key] = m
 	return m
 
 
@@ -228,11 +247,11 @@ func _build_environment() -> void:
 	env.fog_enabled = false
 	env.fog_light_color = Color(0.78, 0.89, 1.0)
 	env.fog_density = 0.0022
-	env.glow_enabled = true
+	env.glow_enabled = false # glow fuera: caro en web iOS
 	env.glow_intensity = 0.35
 	env.glow_strength = 0.7
 	env.glow_bloom = 0.08
-	env.adjustment_enabled = true
+	env.adjustment_enabled = false
 	env.adjustment_saturation = 1.28
 	env.adjustment_contrast = 1.06
 	env.adjustment_brightness = 1.0
@@ -245,8 +264,8 @@ func _build_environment() -> void:
 	sun.light_energy = 1.6
 	sun.shadow_enabled = true
 	sun.shadow_opacity = 0.55
-	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
-	sun.directional_shadow_max_distance = 70.0
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+	sun.directional_shadow_max_distance = 42.0
 	add_child(sun)
 	var fill := DirectionalLight3D.new()
 	fill.rotation_degrees = Vector3(-25.0, 130.0, 0.0)
@@ -258,6 +277,7 @@ func _build_environment() -> void:
 
 func _build_stage() -> void:
 	var stage := Node3D.new()
+	_stage_root = stage
 	add_child(stage)
 	var grass := Color(0.16, 0.58, 0.18)
 	var grass_dark := Color(0.1, 0.46, 0.16)
@@ -280,7 +300,7 @@ func _build_stage() -> void:
 		bm2.top_radius = 6.2
 		bm2.bottom_radius = 4.6
 		bm2.height = 3.4
-		bm2.radial_segments = 28
+		bm2.radial_segments = 20
 		bank.mesh = bm2
 		bank.position = Vector3(bank_x, -1.75, 0)
 		bank.scale = Vector3(1.0, 1.0, 0.82)
@@ -291,7 +311,7 @@ func _build_stage() -> void:
 		bt.top_radius = 6.25
 		bt.bottom_radius = 6.05
 		bt.height = 0.42
-		bt.radial_segments = 28
+		bt.radial_segments = 20
 		bank_top.mesh = bt
 		bank_top.position = Vector3(bank_x, -0.18, 0)
 		bank_top.scale = Vector3(1.0, 1.0, 0.82)
@@ -302,7 +322,7 @@ func _build_stage() -> void:
 		var rim_mesh := TorusMesh.new()
 		rim_mesh.inner_radius = 5.95
 		rim_mesh.outer_radius = 6.28
-		rim_mesh.rings = 48
+		rim_mesh.rings = 32
 		rim_mesh.ring_segments = 6
 		rim.mesh = rim_mesh
 		rim.position = Vector3(bank_x, 0.03, 0)
@@ -332,7 +352,7 @@ func _build_stage() -> void:
 	river_mat.emission_energy_multiplier = 0.55
 	river_mat.roughness = 0.25
 	river.material_override = river_mat
-	for i in 14:
+	for i in 8:
 		var strip := _add_box(stage, Vector3(randf_range(0.7, 1.6), 0.06, 0.32),
 				Vector3(randf_range(-1.7, 1.7), -1.42, -13.0 + float(i) * 1.9),
 				Color(0.85, 0.96, 1.0))
@@ -381,7 +401,7 @@ func _build_stage() -> void:
 	# Hierba y flores en las orillas.
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 12345
-	for i in 150:
+	for i in 44:
 		var side2 := -1.0 if i % 2 == 0 else 1.0
 		var a := rng.randf_range(0.0, TAU)
 		var rr := sqrt(rng.randf()) * 5.5
@@ -396,7 +416,7 @@ func _build_stage() -> void:
 		blade.rotation = Vector3(rng.randf_range(-0.25, 0.25), 0, rng.randf_range(-0.3, 0.3))
 		blade.material_override = _mat(Color(0.2, 0.62, 0.2).lerp(Color(0.55, 0.9, 0.3), rng.randf()))
 		stage.add_child(blade)
-	for i in 30:
+	for i in 14:
 		var side3 := -1.0 if i % 2 == 0 else 1.0
 		var a2 := rng.randf_range(0.0, TAU)
 		var rr2 := sqrt(rng.randf()) * 5.2
@@ -433,13 +453,13 @@ func _build_stage() -> void:
 		stage.add_child(hill)
 		_add_sphere(stage, 1.6, hill.position + Vector3(0, 3.4, 0),
 				Color(0.16, 0.55, 0.24), Vector3(1.3, 0.7, 1))
-	for i in 10:
+	for i in 6:
 		var cloud := Node3D.new()
 		cloud.position = Vector3(randf_range(-26.0, 26.0), randf_range(8.0, 14.0),
 				randf_range(-22.0, -12.0))
 		stage.add_child(cloud)
 		clouds.append(cloud)
-		for j in 4:
+		for j in 3:
 			_add_sphere(cloud, randf_range(0.9, 1.7),
 					Vector3(j * 1.25 - 1.8, randf_range(-0.2, 0.35), 0), Color(1, 1, 1),
 					Vector3(1.25, 0.62, 0.8))
@@ -498,8 +518,8 @@ func _build_stage() -> void:
 		var crowd_rng := RandomNumberGenerator.new()
 		crowd_rng.seed = int(stand.x * 10.0 + 500.0)
 		for row in 2:
-			for i in 11:
-				var cx: float = stand.x - 3.2 + float(i) * 0.64
+			for i in 8:
+				var cx: float = stand.x - 3.2 + float(i) * 0.88
 				var cy: float = stand.y + 0.62 + float(row) * 0.85
 				var cz: float = stand.z + 0.45 - float(row) * 0.5
 				_add_sphere(stage, 0.27, Vector3(cx, cy, cz),
@@ -507,6 +527,16 @@ func _build_stage() -> void:
 						Vector3(1, 1.15, 0.9))
 				_add_sphere(stage, 0.17, Vector3(cx, cy + 0.42, cz),
 						Color(0.96, 0.8, 0.62))
+
+
+func _stage_no_shadows(stage: Node) -> void:
+	# El decorado no proyecta sombra (solo los luchadores): la pasada de
+	# sombras era el mayor coste en web. La sombra de contacto de cada
+	# luchador mantiene el suelo legible.
+	for child in stage.get_children():
+		if child is MeshInstance3D:
+			(child as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_stage_no_shadows(child)
 
 
 func _build_barrel(parent: Node3D, base: Vector3) -> void:
@@ -549,8 +579,8 @@ func _build_palm(parent: Node3D, base: Vector3, lean: float) -> void:
 		seg.material_override = _mat(Color(0.52, 0.38, 0.24))
 		parent.add_child(seg)
 	var top := pos + Vector3(lean * 0.25, 0.55, 0)
-	for i in 7:
-		var a := float(i) / 7.0 * TAU
+	for i in 5:
+		var a := float(i) / 5.0 * TAU
 		var leaf := _add_sphere(parent, 1.15, top + Vector3(cos(a) * 1.15, 0.28 - absf(sin(a)) * 0.2, sin(a) * 1.15),
 				Color(0.16, 0.62, 0.24), Vector3(1.5, 0.22, 0.55))
 		leaf.rotation.y = -a
@@ -574,7 +604,7 @@ func _build_orange_tree(parent: Node3D, base: Vector3) -> void:
 			Vector3(1, 0.92, 1))
 	var rng := RandomNumberGenerator.new()
 	rng.seed = int(base.x * 100.0)
-	for i in 9:
+	for i in 5:
 		var a := rng.randf_range(0.0, TAU)
 		var y := rng.randf_range(1.55, 2.6)
 		_add_sphere(parent, 0.14, base + Vector3(cos(a) * 0.95, y, sin(a) * 0.7 + 0.35),
@@ -724,9 +754,16 @@ func _layout_hud() -> void:
 	_hud_cpu.size = Vector2(pw - 24.0, ph - 10.0)
 
 
+var _hud_cache := ""
+
 func _update_hud() -> void:
 	if player == null or cpu == null:
 		return
+	var key := str(int(player.percent), "/", player.lives, "/", player.final_ready,
+			"|", int(cpu.percent), "/", cpu.lives, "/", cpu.final_ready)
+	if key == _hud_cache:
+		return # sin cambios: no tocar textos ni temas cada frame
+	_hud_cache = key
 	_hud_player.text = "%s%s\n%d%%   %s" % [player.display_name,
 			"  FINAL!" if player.final_ready else "", int(player.percent),
 			"Vidas x%d" % maxi(player.lives, 0)]
@@ -1707,6 +1744,16 @@ func _check_blast_zones(f: Node3D) -> void:
 
 
 func _process(delta: float) -> void:
+	if _bench_mode:
+		_bench_time += delta
+		_bench_frames += 1
+		if _bench_time >= 5.0:
+			print("SMASH_BENCH fps=", snappedf(_bench_frames / _bench_time, 0.1),
+				" draw_calls=", Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),
+				" objects=", Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME),
+				" primitives=", Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME),
+				" nodes=", Performance.get_monitor(Performance.OBJECT_NODE_COUNT))
+			get_tree().quit()
 	for cloud in clouds:
 		cloud.position.x += delta * 0.35
 		if cloud.position.x > 30.0:
@@ -2036,7 +2083,7 @@ func spawn_trail(pos: Vector3, color: Color, size := 0.5) -> void:
 	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(node)
 	_trails.append({"node": node, "life": 0.32, "max_life": 0.32, "size": size})
-	if _trails.size() > 90:
+	if _trails.size() > 36:
 		var old_tr: Dictionary = _trails.pop_front()
 		old_tr.node.queue_free()
 
@@ -2055,8 +2102,8 @@ func spawn_projectile(owner_fighter: Node3D, target: Node3D) -> void:
 
 func _burst(pos: Vector3, color: Color, amount: int, speed: float, size: float, gravity := -9.0) -> void:
 	var particles := GPUParticles3D.new()
-	particles.amount = amount
-	particles.lifetime = 0.55
+	particles.amount = maxi(2, amount / 2) # mitad de partículas, mismo efecto
+	particles.lifetime = 0.45
 	particles.one_shot = true
 	particles.explosiveness = 0.92
 	particles.position = pos

@@ -101,3 +101,9 @@ plantillas de exportación si te lo pide y exporta a `build/web/index.html`.
   Caer al río no es KO: salpica, suma 6% y la corriente te devuelve a la
   orilla. Las zonas de KO están alejadas y el agarre de borde es generoso,
   así que solo pierdes vida si sales despedido de verdad.
+
+- **Rendimiento (web iPhone/iPad):** sin glow ni ajuste de color, sombras
+  ortogonales de un solo split y solo proyectadas por los luchadores,
+  materiales compartidos por color, decorado reducido y de baja poligonación,
+  partículas a la mitad y render 3D al 85%. Modo de medición:
+  `-- --smash-bench` imprime FPS, draw calls y primitivas.
