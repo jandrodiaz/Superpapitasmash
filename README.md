@@ -1,6 +1,6 @@
 # Super Papita Smash
 
-Juego de peleas 3D estilo Smash Bros con los personajes de la **Patrulla
+Juego de peleas 2.5D estilo Smash Bros con los personajes de la **Patrulla
 Cítrica** y **Super Papita**, hecho en **Godot 4**. Tres luchadores
 jugables: **Superbanana**, **Fabio la Faba** y **Super Papita** (como el
 dibujo original: sombrero de copa negro, capa roja y emblema triangular,
@@ -15,25 +15,26 @@ No hay barra de vida: cada golpe sube el **porcentaje** del rival, y cuanto
 más porcentaje tenga, más lejos saldrá despedido. Gana quien eche al otro
 del escenario hasta dejarle sin sus **3 vidas**.
 
-- **Moverse en 3D por la arena circular:** joystick virtual 360 (táctil),
-  WASD o flechas, relativo a la cámara
+- **Moverse en el plano lateral (2.5D):** eje horizontal del joystick
+  virtual (táctil), WASD o flechas; el eje vertical baja de plataforma,
+  recupera o esquiva según contexto, como en Smash
 - **Saltar:** Espacio (pulsa otra vez en el aire para el doble salto)
 - **Golpe:** J (o Z)
 - **Especial:** K (o X)
   - Superbanana lanza su **cáscara boomerang**, que va y vuelve.
   - Fabio la Faba lanza una **fabona en arco** que pega fuerte.
-  - Super Papita golpea a **cabezazo de patata** y su especial es la
-    **rodada patata**: rueda hacia el rival y lo arrolla.
+  - Todos golpean con **puñetazos** (golpe normal), **patada** smash
+    cargada y patada voladora en el aire. El especial de Super Papita es
+    la **rodada patata**: rueda hacia el rival y lo arrolla.
 - **Táctil:** joystick único de 360 grados abajo a la izquierda, como el de
   Superpapita Mansion, y botones grandes SALTO, GOLPE y ESPECIAL a la
   derecha, con iconos dibujados y tamaño proporcional a la pantalla:
   multitáctil real, un pulgar mueve y el otro salta o golpea. Solo aparecen
   en pantallas táctiles.
-- **Cámara:** arrastra con el ratón o con un dedo en una zona libre de la
-  pantalla para girar la vista alrededor del escenario; rueda del ratón o
-  pellizco para acercar/alejar, y tecla **C** o botón **Vista** para volver a
-  la vista por defecto. Los botones táctiles tienen prioridad sobre el
-  arrastre.
+- **Cámara lateral dinámica estilo Smash:** encuadra a ambos luchadores,
+  se acerca/aleja según su separación y sigue la acción; arrastrar da un
+  leve parallax y la tecla **C** o el botón **Vista** vuelve al encuadre
+  por defecto.
 - También funciona con mando (stick izquierdo, A saltar, X golpe, B especial).
 
 El combate tiene **hitstop** al conectar (atacante y defensor se congelan
@@ -70,7 +71,9 @@ plantillas de exportación si te lo pide y exporta a `build/web/index.html`.
 ## Mecánicas estilo Smash (adaptadas a la arena 3D)
 
 - **Escudo:** mantén ESCUDO (táctil), L/Mayús (teclado) o gatillos (mando).
-  Bloquea sin subir %, pero se desgasta, encoge y si se rompe aturde.
+  Bloquea sin subir % y casi sin empuje: escudando no te pueden tirar
+  fuera de la plataforma (el agarre sí atraviesa el escudo). Se desgasta,
+  encoge y si se rompe aturde.
   **Escudo + dirección** del joystick = esquiva/rodada (también en el aire,
   una vez hasta tocar suelo).
 - **Smash cargado:** mantén GOLPE/J en el suelo (brilla y tiembla) y suelta
@@ -91,3 +94,10 @@ plantillas de exportación si te lo pide y exporta a `build/web/index.html`.
   o fabada volcánica (Fabio). El HUD avisa con «FINAL!» y aura dorada.
 - La IA usa escudo, esquiva, agarre contra escudo, smash cargado ocasional,
   recuperación, objetos y su Final Smash, sin ser perfecta.
+
+- **Escenario Jungle Japes en 2.5D:** dos orillas amplias de hierba con
+  bloques verdes, palmeras y barriles, río central animado con plataforma
+  de madera amplia sobre el agua y plataformas altas sobre cada orilla.
+  Caer al río no es KO: salpica, suma 6% y la corriente te devuelve a la
+  orilla. Las zonas de KO están alejadas y el agarre de borde es generoso,
+  así que solo pierdes vida si sales despedido de verdad.

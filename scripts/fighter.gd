@@ -34,6 +34,9 @@ var arm_r: Node3D
 var arm_l: Node3D
 var body_root: Node3D
 var _attack_anim := 0.0
+var _attack_kind := "punch" # punch, kick o aerial
+var _attack_dur := 0.34
+var arena_radius := 13.5 # lo fija main al crear el luchador
 var _special_anim := 0.0
 var _walk_time := 0.0
 var _flash := 0.0
@@ -93,6 +96,7 @@ var _drop_top := -999.0
 var ledge_timer := 0.0
 var _ledge_used := false
 var _ledge_point := Vector3.ZERO
+var _ledge_center := Vector3.ZERO
 var _shield_bubble: MeshInstance3D
 var _charge_glow: MeshInstance3D
 var _final_aura: MeshInstance3D
@@ -122,6 +126,8 @@ func setup(p_char_id: String, p_platforms: Array, p_game: Node) -> void:
 	char_id = p_char_id
 	platforms = p_platforms
 	game = p_game
+	if platforms.size() > 0:
+		arena_radius = float(platforms[0].radius)
 	if char_id == "banana":
 		display_name = "Superbanana"
 		accent = Color(1.0, 0.82, 0.1)
@@ -255,9 +261,13 @@ func step(delta: float, move_dir: Vector3, jump_pressed: bool,
 		visible = false
 		return
 	visible = true
+	# 2.5D: plano lateral fijo, solo X (izquierda-derecha) y salto.
 	move_dir.y = 0.0
-	if move_dir.length() > 1.0:
-		move_dir = move_dir.normalized()
+	move_dir.z = 0.0
+	position.z = 0.0
+	velocity.z = 0.0
+	if absf(move_dir.x) > 1.0:
+		move_dir.x = signf(move_dir.x)
 
 	# Agarrado: forcejea con cualquier botón; a % bajo se suelta antes.
 	if grabbed_by != null and is_instance_valid(grabbed_by):
@@ -281,7 +291,9 @@ func step(delta: float, move_dir: Vector3, jump_pressed: bool,
 		position = _ledge_point + Vector3(0, -1.15, 0)
 		velocity = Vector3.ZERO
 		if ledge_timer <= 0.0:
-			var inward := -Vector3(_ledge_point.x, 0, _ledge_point.z).normalized()
+			var inward := (_ledge_center - _ledge_point)
+			inward.y = 0.0
+			inward = inward.normalized()
 			position = _ledge_point + inward * 1.1 + Vector3(0, 0.15, 0)
 			velocity = inward * 3.5 + Vector3(0, 5.0, 0)
 			facing_dir = inward
@@ -377,9 +389,9 @@ func step(delta: float, move_dir: Vector3, jump_pressed: bool,
 		if not on_ground:
 			velocity.y = maxf(velocity.y, 1.5)
 	elif controlled and not shielding and not _charging:
-		if move_dir.length() > 0.08:
-			facing_dir = facing_dir.slerp(move_dir.normalized(), minf(1.0, delta * 16.0)).normalized()
-			facing = 1 if facing_dir.x >= 0.0 else -1
+		if absf(move_dir.x) > 0.08:
+			facing_dir = Vector3(signf(move_dir.x), 0, 0)
+			facing = int(signf(move_dir.x))
 		var target_v := move_dir * MOVE_SPEED
 		var accel := 60.0 if on_ground else 26.0
 		if recovery_timer > 0.0:
@@ -440,25 +452,53 @@ func step(delta: float, move_dir: Vector3, jump_pressed: bool,
 	velocity.y = maxf(velocity.y - GRAVITY * delta, -MAX_FALL)
 	var prev_y := position.y
 	position += velocity * delta
+	position.z = 0.0
+	velocity.z = 0.0
+	# Ayuda en el borde: andando sin joystick a fondo no te caes; con el
+	# joystick a fondo (o empujado) sí sales, como en Smash. Escudando te
+	# plantas: un golpe bloqueado nunca te saca de tu plataforma.
+	if (on_ground and hitstun <= 0.0 and dodge_timer <= 0.0 and _roll_timer <= 0.0 \
+			and move_dir.length() < 0.92) or shielding:
+		var best: Dictionary = {}
+		var best_d := 1e9
+		for p in platforms:
+			if absf(prev_y - p.top) < 0.1:
+				var dd := Vector2(position.x, position.z).distance_to(p.center)
+				if dd < best_d:
+					best_d = dd
+					best = p
+		if not best.is_empty():
+			var c1: Vector2 = best.center
+			var d1 := Vector2(position.x, position.z) - c1
+			if d1.length() > best.radius - 0.35:
+				var cl: Vector2 = c1 + d1.normalized() * (best.radius - 0.35)
+				position.x = cl.x
+				position.z = 0.0
+			if shielding:
+				position.y = best.top
+				velocity.y = 0.0
 
-	# Agarre de borde al llegar justo cayendo junto a la arena.
-	var radial := Vector2(position.x, position.z).length()
-	if not on_ground and not _ledge_used and hitstun <= 0.0 \
-			and velocity.y < 2.5 and position.y > -2.5 and position.y < 0.45 \
-			and radial > 9.35 and radial < 11.6 and prev_radial > 8.6:
-		_ledge_used = true
-		ledge_timer = 0.48
-		var edge_dir := Vector3(position.x, 0, position.z).normalized()
-		_ledge_point = edge_dir * 9.75
-		_ledge_point.y = 0.0
-		position = _ledge_point + Vector3(0, -1.15, 0)
-		velocity = Vector3.ZERO
-		facing_dir = -edge_dir
-		invuln = maxf(invuln, 0.6)
-		if game != null and game.has_method("spawn_dust"):
-			game.spawn_dust(_ledge_point, 0.8)
-		_animate(delta, Vector3.ZERO)
-		return
+	# Agarre de borde generoso: al llegar cayendo junto a cualquier
+	# orilla/plataforma principal, cuelga un instante y sube solo.
+	if not on_ground and not _ledge_used and hitstun <= 0.0 and velocity.y < 3.5:
+		for p in platforms.slice(0, 3):
+			var c2: Vector2 = p.center
+			var d2 := Vector2(position.x, position.z) - c2
+			if position.y > p.top - 3.2 and position.y < p.top + 0.7 \
+					and d2.length() > p.radius - 0.9 and d2.length() < p.radius + 3.0:
+				_ledge_used = true
+				ledge_timer = 0.48
+				var edge_dir := Vector3(d2.x, 0, d2.y).normalized()
+				_ledge_center = Vector3(c2.x, p.top, c2.y)
+				_ledge_point = _ledge_center + edge_dir * (p.radius - 0.25)
+				position = _ledge_point + Vector3(0, -1.15, 0)
+				velocity = Vector3.ZERO
+				facing_dir = -edge_dir
+				invuln = maxf(invuln, 0.6)
+				if game != null and game.has_method("spawn_dust"):
+					game.spawn_dust(_ledge_point, 0.8)
+				_animate(delta, Vector3.ZERO)
+				return
 
 	var landed := false
 	if velocity.y <= 0.0:
@@ -530,11 +570,14 @@ func step(delta: float, move_dir: Vector3, jump_pressed: bool,
 	_animate(delta, move_dir if controlled and not shielding else Vector3.ZERO)
 
 
-func _try_attack(opponent: Node3D, damage := -1.0, knock := -1.0, reach := -1.0) -> void:
+func _try_attack(opponent: Node3D, damage := -1.0, knock := -1.0, reach := -1.0,
+		kind := "punch") -> void:
 	if attack_cooldown > 0.0:
 		return
-	attack_cooldown = 0.42 if damage > 12.0 else 0.38
-	_attack_anim = 0.38 if damage > 12.0 else 0.34
+	_attack_kind = kind
+	_attack_dur = 0.42 if kind == "kick" else 0.34
+	attack_cooldown = 0.46 if kind == "kick" else 0.38
+	_attack_anim = _attack_dur
 	_windup = 0.08
 	_pending = "attack"
 	_pending_opp = opponent
@@ -549,16 +592,17 @@ func _release_attack(opponent: Node3D, amt: float) -> void:
 		_try_attack(opponent)
 	else:
 		var base_dmg := 8.0 if char_id == "papita" else 7.0
+		# Smash cargado = patada fuerte con la pierna extendida.
 		_try_attack(opponent, base_dmg + 15.0 * amt, 1.05 + 0.95 * amt,
-				2.15 + 0.55 * amt)
+				2.15 + 0.55 * amt, "kick")
 		if game != null and game.has_method("spawn_charge_spark"):
 			game.spawn_charge_spark(position + facing_dir * 1.2 + Vector3(0, 1.1, 0),
 					Color(1.0, 0.9, 0.35), 1.0)
 
 
 func _try_aerial(opponent: Node3D) -> void:
-	# Aéreo diferenciado: patada giratoria con más empuje horizontal.
-	_try_attack(opponent, 9.0, 1.12, 2.15)
+	# Aéreo diferenciado: patada voladora con la pierna extendida.
+	_try_attack(opponent, 9.0, 1.12, 2.15, "aerial")
 	velocity.y = maxf(velocity.y, 1.0)
 
 
@@ -716,14 +760,17 @@ func take_hit(damage: float, dir: Vector3, knock_scale: float,
 			or ledge_timer > 0.0:
 		return false
 	if shielding:
-		# El escudo bloquea: sin %, pero se desgasta y te empuja.
+		# El escudo bloquea: sin % y casi sin empuje. Escudando te plantas
+		# y nunca sales de la plataforma por un golpe bloqueado (el agarre
+		# sigue siendo el castigo que atraviesa el escudo).
 		shield_health -= damage * 2.4 + knock_scale * 7.0
 		shield_stun = 0.20
 		var bd := dir
 		bd.y = 0.0
 		bd = bd.normalized() if bd.length() > 0.05 else Vector3.RIGHT
-		velocity.x = bd.x * (3.0 + knock_scale * 2.0)
-		velocity.z = bd.z * (3.0 + knock_scale * 2.0)
+		velocity.x = bd.x * 0.55
+		velocity.z = bd.z * 0.55
+		velocity.y = 0.0
 		_flash = 0.10
 		if game != null and game.has_method("spawn_block_spark"):
 			game.spawn_block_spark(position + Vector3(0, 1.2, 0))
@@ -736,6 +783,7 @@ func take_hit(damage: float, dir: Vector3, knock_scale: float,
 	var kb := (5.0 + percent * 0.17) * knock_scale
 	var d := dir
 	d.y = 0.0
+	d.z = 0.0
 	d = d.normalized() if d.length() > 0.05 else Vector3.RIGHT
 	velocity.x = d.x * kb
 	velocity.z = d.z * kb
@@ -801,11 +849,10 @@ func _animate(delta: float, move_dir: Vector3) -> void:
 	_lean = _lean.lerp(lean_target, minf(1.0, delta * 8.0))
 	body_root.rotation.x = _lean.y - wind * 0.28
 	body_root.rotation.z = _lean.x
-	if char_id == "papita" and _attack_anim > 0.0 and _windup <= 0.0:
-		# Cabezazo: todo el cuerpo de patata se lanza hacia delante.
-		var ht := clampf(1.0 - _attack_anim / 0.26, 0.0, 1.0)
-		body_root.rotation.x = sin(ht * PI) * 0.55
-		body_root.position.z = sin(ht * PI) * 0.38
+	# Nada de cabezazos: todos golpean con puñetazos y patadas (abajo).
+	if _attack_anim > 0.0 and _windup <= 0.0 and _attack_kind == "kick":
+		var kt := clampf(1.0 - _attack_anim / _attack_dur, 0.0, 1.0)
+		body_root.rotation.x -= sin(kt * PI) * 0.22 # se echa atrás al patear
 	# Recoil: torso/cabeza se echan hacia atrás al recibir el golpe.
 	if _recoil > 0.0:
 		var rk := sin(clampf(_recoil / 0.28, 0.0, 1.0) * PI)
@@ -836,6 +883,18 @@ func _animate(delta: float, move_dir: Vector3) -> void:
 			leg_swing = 1.2
 		leg_r.rotation.x = leg_swing
 		leg_l.rotation.x = -leg_swing
+		leg_r.position.z = 0.02
+		if _charging:
+			leg_r.rotation.x = 0.85 # pierna atrás cargando la patada smash
+		elif _attack_anim > 0.0 and _attack_kind in ["kick", "aerial"]:
+			if _windup > 0.0:
+				leg_r.rotation.x = 0.9
+			else:
+				var kt2 := clampf(1.0 - _attack_anim / _attack_dur, 0.0, 1.0)
+				var ext := sin(kt2 * PI)
+				leg_r.rotation.x = -1.55 * ext # patada con la pierna extendida
+				leg_r.position.z = 0.02 + ext * 0.35
+				leg_l.rotation.x = 0.35 * ext
 	if _cape != null:
 		if char_id == "papita":
 			# La capa roja del dibujo ondea al correr, saltar y rodar.
@@ -866,12 +925,16 @@ func _animate(delta: float, move_dir: Vector3) -> void:
 	var swing := sin(_walk_time) * 0.7 if moving else 0.12
 	var arm_r_rot := swing
 	var arm_l_rot := -swing
-	if _attack_anim > 0.0:
+	arm_r.position.z = 0.02
+	if _attack_anim > 0.0 and _attack_kind == "punch":
 		if _windup > 0.0:
-			arm_r_rot = 0.9 # anticipación: brazo atrás
+			arm_r_rot = 0.95 # anticipación: brazo atrás
 		else:
-			var t := clampf(1.0 - _attack_anim / 0.26, 0.0, 1.0)
-			arm_r_rot = -sin(t * PI) * 2.0 # puñetazo hacia delante
+			var t := clampf(1.0 - _attack_anim / _attack_dur, 0.0, 1.0)
+			var ext2 := sin(t * PI)
+			arm_r_rot = -1.62 * ext2 # puñetazo: brazo extendido hacia el rival
+			arm_r.position.z = 0.02 + ext2 * 0.42
+			arm_l_rot = 0.55 * ext2
 	if _special_anim > 0.0 and _roll_timer <= 0.0:
 		if _windup > 0.0:
 			arm_r_rot = 1.1
@@ -1178,9 +1241,16 @@ func _build_banana(parent: Node3D) -> void:
 	_add(parent, _torus(0.26, 0.37), Vector3(-0.14, 0.62, 0), blue, Vector3(PI / 2.0, 0, 0.15))
 	# Brazos con guantes blancos y botas rojas.
 	_build_arms(parent, yellow, Color.WHITE, 1.22, 0.42)
-	for s in [-1.0, 1.0]:
-		_add(parent, _capsule(0.1, 0.34), Vector3(s * 0.18 - 0.12, 0.22, 0), blue)
-		_add(parent, _box(Vector3(0.24, 0.15, 0.38)), Vector3(s * 0.18 - 0.12, 0.08, 0.07), red)
+	leg_r = Node3D.new()
+	leg_r.position = Vector3(0.06, 0.42, 0.02)
+	parent.add_child(leg_r)
+	_add(leg_r, _capsule(0.1, 0.34), Vector3(0, -0.18, 0), blue)
+	_add(leg_r, _box(Vector3(0.24, 0.15, 0.38)), Vector3(0, -0.34, 0.07), red)
+	leg_l = Node3D.new()
+	leg_l.position = Vector3(-0.30, 0.42, 0.02)
+	parent.add_child(leg_l)
+	_add(leg_l, _capsule(0.1, 0.34), Vector3(0, -0.18, 0), blue)
+	_add(leg_l, _box(Vector3(0.24, 0.15, 0.38)), Vector3(0, -0.34, 0.07), red)
 
 
 func _build_faba(parent: Node3D) -> void:
@@ -1218,10 +1288,18 @@ func _build_faba(parent: Node3D) -> void:
 	_add(parent, _box(Vector3(0.2, 0.42, 0.06)), Vector3(0.24, 0.48, 0.38), red, Vector3(0.1, 0, -0.2))
 	# Brazos con mangas verdes y madreñas (zuecos) marrones.
 	_build_arms(parent, green, cream, 1.18, 0.52)
-	for s in [-1.0, 1.0]:
-		_add(parent, _capsule(0.1, 0.3), Vector3(s * 0.22, 0.24, 0), Color(0.25, 0.2, 0.35))
-		_add(parent, _box(Vector3(0.26, 0.16, 0.44)), Vector3(s * 0.22, 0.09, 0.08), brown)
-		_add(parent, _box(Vector3(0.26, 0.1, 0.12)), Vector3(s * 0.22, 0.03, -0.1), brown)
+	leg_r = Node3D.new()
+	leg_r.position = Vector3(0.22, 0.42, 0.02)
+	parent.add_child(leg_r)
+	_add(leg_r, _capsule(0.1, 0.3), Vector3(0, -0.17, 0), Color(0.25, 0.2, 0.35))
+	_add(leg_r, _box(Vector3(0.26, 0.16, 0.44)), Vector3(0, -0.33, 0.08), brown)
+	_add(leg_r, _box(Vector3(0.26, 0.1, 0.12)), Vector3(0, -0.39, -0.1), brown)
+	leg_l = Node3D.new()
+	leg_l.position = Vector3(-0.22, 0.42, 0.02)
+	parent.add_child(leg_l)
+	_add(leg_l, _capsule(0.1, 0.3), Vector3(0, -0.17, 0), Color(0.25, 0.2, 0.35))
+	_add(leg_l, _box(Vector3(0.26, 0.16, 0.44)), Vector3(0, -0.33, 0.08), brown)
+	_add(leg_l, _box(Vector3(0.26, 0.1, 0.12)), Vector3(0, -0.39, -0.1), brown)
 
 
 func _profile_mesh(points: PackedVector2Array, depth: float) -> ArrayMesh:

@@ -8,18 +8,21 @@ const ProjectileScript := preload("res://scripts/projectile.gd")
 const TouchButtonScript := preload("res://scripts/touch_button.gd")
 const JoystickScript := preload("res://scripts/joystick.gd")
 
-const ARENA_RADIUS := 10.0
-const BLAST_RADIUS := 19.0 # KO al salir de la arena por cualquier borde
-const BLAST_Y_LOW := -9.0
-const BLAST_Y_HIGH := 18.0
+const ARENA_RADIUS := 13.5 # plataforma principal amplia tipo Battlefield en 3D
+const BLAST_RADIUS := 26.0 # zonas de KO alejadas: hay que salir despedido
+const BLAST_Y_LOW := -13.0
+const BLAST_Y_HIGH := 24.0
 
 # Superficies jugables circulares: {center: Vector2(x,z), radius, top}.
 # La arena principal es una isla redonda amplia: se lucha en 3D, no en línea.
+# Jungle Japes en 3D: dos orillas amplias de hierba, plataforma central
+# de madera sobre el río y dos plataformas altas sobre las orillas.
 var platforms: Array = [
-	{"center": Vector2(0, 0), "radius": ARENA_RADIUS, "top": 0.0},
-	{"center": Vector2(-6.0, -4.2), "radius": 2.3, "top": 2.6},
-	{"center": Vector2(6.0, -4.2), "radius": 2.3, "top": 2.6},
-	{"center": Vector2(0, -6.2), "radius": 2.6, "top": 4.9},
+	{"center": Vector2(-7.2, 0), "radius": 6.2, "top": 0.0},
+	{"center": Vector2(7.2, 0), "radius": 6.2, "top": 0.0},
+	{"center": Vector2(0, 0), "radius": 3.4, "top": -0.9},
+	{"center": Vector2(-7.2, -3.4), "radius": 2.4, "top": 3.1},
+	{"center": Vector2(7.2, -3.4), "radius": 2.4, "top": 3.1},
 ]
 
 var player: Node3D
@@ -28,6 +31,7 @@ var fighters: Array = []
 var projectiles: Array = []
 var sparks: Array = []
 var clouds: Array = []
+var river_strips: Array = []
 var touch_buttons: Dictionary = {}
 var touch_layer: CanvasLayer
 var camera: Camera3D
@@ -62,6 +66,7 @@ var _prev_attack := false
 var _prev_special := false
 var _prev_shield := false
 var _gameplay_test := false
+var _stage_test := false
 var _test_cpu_shield := false
 var items: Array = [] # bola Smash / manzana {node,kind,vel,health,landed}
 var _item_timer := 6.0
@@ -129,6 +134,10 @@ func _ready() -> void:
 	if "--smash-gameplay-test" in OS.get_cmdline_user_args():
 		_test_mode = true
 		_gameplay_test = true
+		start_match("papita")
+	if "--smash-stage-test" in OS.get_cmdline_user_args():
+		_test_mode = true
+		_stage_test = true
 		start_match("papita")
 
 
@@ -261,125 +270,139 @@ func _build_stage() -> void:
 	var rock_tex := _noise_texture(rock, Color(0.26, 0.25, 0.32), Color(0.66, 0.64, 0.7), 0.05, 37)
 	var wood_tex := _noise_texture(wood, Color(0.4, 0.25, 0.12), Color(0.82, 0.6, 0.36), 0.045, 51)
 
-	# Arena principal: isla circular amplia para luchar en 3D.
-	var grass_top := MeshInstance3D.new()
-	var gt := CylinderMesh.new()
-	gt.top_radius = ARENA_RADIUS
-	gt.bottom_radius = ARENA_RADIUS - 0.5
-	gt.height = 0.55
-	gt.radial_segments = 48
-	grass_top.mesh = gt
-	grass_top.position = Vector3(0, -0.28, 0)
-	grass_top.material_override = _tex_mat(grass_tex, 6.0)
-	stage.add_child(grass_top)
-	var dirt_layer := MeshInstance3D.new()
-	var dl := CylinderMesh.new()
-	dl.top_radius = ARENA_RADIUS - 0.6
-	dl.bottom_radius = ARENA_RADIUS - 1.6
-	dl.height = 0.9
-	dl.radial_segments = 40
-	dirt_layer.mesh = dl
-	dirt_layer.position = Vector3(0, -1.0, 0)
-	dirt_layer.material_override = _tex_mat(dirt_tex, 5.0)
-	stage.add_child(dirt_layer)
-	var cone := MeshInstance3D.new()
-	var cone_mesh := CylinderMesh.new()
-	cone_mesh.top_radius = 8.2
-	cone_mesh.bottom_radius = 0.4
-	cone_mesh.height = 6.5
-	cone_mesh.radial_segments = 11
-	cone.mesh = cone_mesh
-	cone.position = Vector3(0, -4.6, 0)
-	cone.material_override = _tex_mat(rock_tex, 3.0)
-	stage.add_child(cone)
-	# Anillo claro en el borde y círculo central: se lee el límite de la arena.
-	var edge := MeshInstance3D.new()
-	var edge_mesh := TorusMesh.new()
-	edge_mesh.inner_radius = ARENA_RADIUS - 0.32
-	edge_mesh.outer_radius = ARENA_RADIUS + 0.02
-	edge_mesh.rings = 64
-	edge_mesh.ring_segments = 8
-	edge.mesh = edge_mesh
-	edge.position = Vector3(0, 0.03, 0)
-	edge.material_override = _mat(Color(0.97, 0.95, 0.8))
-	stage.add_child(edge)
-	var center_ring := MeshInstance3D.new()
-	var cr := TorusMesh.new()
-	cr.inner_radius = 2.7
-	cr.outer_radius = 3.0
-	cr.rings = 48
-	cr.ring_segments = 6
-	center_ring.mesh = cr
-	center_ring.position = Vector3(0, 0.02, 0)
-	center_ring.material_override = _mat(Color(1.0, 0.85, 0.3))
-	stage.add_child(center_ring)
+	# Jungle Japes en 3D: dos orillas amplias de hierba con bloques verdes
+	# y palmeras, río azul en el centro y plataforma de madera sobre él.
+	for side in [-1.0, 1.0]:
+		var bank_x: float = side * 7.2
+		# Bloque de tierra de la orilla con laterales inclinados.
+		var bank := MeshInstance3D.new()
+		var bm2 := CylinderMesh.new()
+		bm2.top_radius = 6.2
+		bm2.bottom_radius = 4.6
+		bm2.height = 3.4
+		bm2.radial_segments = 28
+		bank.mesh = bm2
+		bank.position = Vector3(bank_x, -1.75, 0)
+		bank.scale = Vector3(1.0, 1.0, 0.82)
+		bank.material_override = _tex_mat(dirt_tex, 5.0)
+		stage.add_child(bank)
+		var bank_top := MeshInstance3D.new()
+		var bt := CylinderMesh.new()
+		bt.top_radius = 6.25
+		bt.bottom_radius = 6.05
+		bt.height = 0.42
+		bt.radial_segments = 28
+		bank_top.mesh = bt
+		bank_top.position = Vector3(bank_x, -0.18, 0)
+		bank_top.scale = Vector3(1.0, 1.0, 0.82)
+		bank_top.material_override = _tex_mat(grass_tex, 5.0)
+		stage.add_child(bank_top)
+		# Borde claro de la orilla.
+		var rim := MeshInstance3D.new()
+		var rim_mesh := TorusMesh.new()
+		rim_mesh.inner_radius = 5.95
+		rim_mesh.outer_radius = 6.28
+		rim_mesh.rings = 48
+		rim_mesh.ring_segments = 6
+		rim.mesh = rim_mesh
+		rim.position = Vector3(bank_x, 0.03, 0)
+		rim.scale = Vector3(1.0, 1.0, 0.82)
+		rim.material_override = _mat(Color(0.97, 0.95, 0.8))
+		stage.add_child(rim)
+		# Bloques verdes decorativos tipo DK y barriles.
+		for bp in [Vector3(bank_x - side * 4.4, 0.45, -3.6), Vector3(bank_x + side * 3.9, 0.45, -4.1),
+				Vector3(bank_x + side * 4.6, 0.45, 3.2)]:
+			var block := _add_box(stage, Vector3(1.15, 0.95, 1.15), bp, Color(0.18, 0.62, 0.22))
+			block.material_override = _tex_mat(grass_tex, 1.2)
+			_add_box(stage, Vector3(1.25, 0.16, 1.25), bp + Vector3(0, 0.55, 0), Color(0.35, 0.85, 0.3))
+		for bp2 in [Vector3(bank_x - side * 3.4, 0.5, 3.9), Vector3(bank_x + side * 2.6, 0.5, -4.5)]:
+			_build_barrel(stage, bp2)
+		_build_palm(stage, Vector3(bank_x + side * 4.9, 0.0, -2.6), side)
+		_build_palm(stage, Vector3(bank_x - side * 5.0, 0.0, 2.2), -side)
+		_build_orange_tree(stage, Vector3(bank_x + side * 1.8, 0.0, -4.6))
 
-	# Plataformas elevadas circulares al fondo y los lados.
-	for p in platforms.slice(1):
+	# Río azul animado entre las orillas, con espuma que corre.
+	var river := _add_box(stage, Vector3(4.6, 0.18, 30.0), Vector3(0, -1.55, 0),
+			Color(0.12, 0.5, 0.95))
+	var river_mat := StandardMaterial3D.new()
+	river_mat.albedo_color = Color(0.08, 0.42, 0.88, 0.94)
+	river_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	river_mat.emission_enabled = true
+	river_mat.emission = Color(0.1, 0.4, 0.9)
+	river_mat.emission_energy_multiplier = 0.55
+	river_mat.roughness = 0.25
+	river.material_override = river_mat
+	for i in 14:
+		var strip := _add_box(stage, Vector3(randf_range(0.7, 1.6), 0.06, 0.32),
+				Vector3(randf_range(-1.7, 1.7), -1.42, -13.0 + float(i) * 1.9),
+				Color(0.85, 0.96, 1.0))
+		strip.material_override = _mat(Color(0.85, 0.96, 1.0))
+		river_strips.append(strip)
+
+	# Plataforma central de madera sobre el río, amplia, con postes.
+	for i in 7:
+		var plank := _add_box(stage, Vector3(0.92, 0.22, 5.6),
+				Vector3(-2.85 + float(i) * 0.95, -1.02, 0), wood)
+		plank.material_override = _tex_mat(wood_tex, 1.6)
+	for px in [-2.9, 2.9]:
+		for pz in [-2.4, 2.4]:
+			var post := MeshInstance3D.new()
+			var pm := CylinderMesh.new()
+			pm.top_radius = 0.16
+			pm.bottom_radius = 0.2
+			pm.height = 1.7
+			pm.radial_segments = 10
+			post.mesh = pm
+			post.position = Vector3(px, -0.95, pz)
+			post.material_override = _tex_mat(wood_tex, 1.0)
+			stage.add_child(post)
+	_build_barrel(stage, Vector3(-2.7, -0.4, -2.2))
+	_build_barrel(stage, Vector3(2.7, -0.4, 2.2))
+
+	# Plataformas altas de madera sobre cada orilla.
+	for p in platforms.slice(3):
 		var c: Vector2 = p.center
-		var disc := MeshInstance3D.new()
-		var dm := CylinderMesh.new()
-		dm.top_radius = p.radius
-		dm.bottom_radius = p.radius - 0.25
-		dm.height = 0.34
-		dm.radial_segments = 32
-		disc.mesh = dm
-		disc.position = Vector3(c.x, p.top - 0.17, c.y)
-		disc.material_override = _tex_mat(wood_tex, 2.5)
-		stage.add_child(disc)
-		var disc_grass := MeshInstance3D.new()
-		var dgm := CylinderMesh.new()
-		dgm.top_radius = p.radius + 0.05
-		dgm.bottom_radius = p.radius
-		dgm.height = 0.14
-		dgm.radial_segments = 32
-		disc_grass.mesh = dgm
-		disc_grass.position = Vector3(c.x, p.top - 0.05, c.y)
-		disc_grass.material_override = _tex_mat(grass_tex, 3.0)
-		stage.add_child(disc_grass)
-		var tip := MeshInstance3D.new()
-		var tip_mesh := CylinderMesh.new()
-		tip_mesh.top_radius = p.radius * 0.55
-		tip_mesh.bottom_radius = 0.08
-		tip_mesh.height = 1.3
-		tip_mesh.radial_segments = 9
-		tip.mesh = tip_mesh
-		tip.position = Vector3(c.x, p.top - 0.95, c.y)
-		tip.material_override = _tex_mat(rock_tex, 1.5)
-		stage.add_child(tip)
+		for i in 5:
+			var plank2 := _add_box(stage, Vector3(0.92, 0.2, 3.4),
+					Vector3(c.x - 1.9 + float(i) * 0.95, p.top - 0.12, c.y), wood)
+			plank2.material_override = _tex_mat(wood_tex, 1.6)
+		for px2 in [-2.0, 2.0]:
+			var post2 := MeshInstance3D.new()
+			var pm2 := CylinderMesh.new()
+			pm2.top_radius = 0.14
+			pm2.bottom_radius = 0.18
+			pm2.height = 3.0
+			pm2.radial_segments = 10
+			post2.mesh = pm2
+			post2.position = Vector3(c.x + px2, p.top - 1.65, c.y - 1.3)
+			post2.material_override = _tex_mat(wood_tex, 1.0)
+			stage.add_child(post2)
 
-	# Hierba, flores, piedras y naranjos repartidos por la isla (en disco).
+	# Hierba y flores en las orillas.
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 12345
-	for i in 130:
+	for i in 150:
+		var side2 := -1.0 if i % 2 == 0 else 1.0
 		var a := rng.randf_range(0.0, TAU)
-		var rr := sqrt(rng.randf()) * (ARENA_RADIUS - 0.6)
+		var rr := sqrt(rng.randf()) * 5.5
 		var blade := MeshInstance3D.new()
-		var bm := CylinderMesh.new()
-		bm.top_radius = 0.008
-		bm.bottom_radius = 0.05
-		bm.height = rng.randf_range(0.22, 0.44)
-		bm.radial_segments = 5
-		blade.mesh = bm
-		blade.position = Vector3(cos(a) * rr, 0.15, sin(a) * rr)
+		var bm3 := CylinderMesh.new()
+		bm3.top_radius = 0.008
+		bm3.bottom_radius = 0.05
+		bm3.height = rng.randf_range(0.22, 0.44)
+		bm3.radial_segments = 5
+		blade.mesh = bm3
+		blade.position = Vector3(side2 * 7.2 + cos(a) * rr, 0.15, sin(a) * rr * 0.8)
 		blade.rotation = Vector3(rng.randf_range(-0.25, 0.25), 0, rng.randf_range(-0.3, 0.3))
 		blade.material_override = _mat(Color(0.2, 0.62, 0.2).lerp(Color(0.55, 0.9, 0.3), rng.randf()))
 		stage.add_child(blade)
-	for i in 34:
+	for i in 30:
+		var side3 := -1.0 if i % 2 == 0 else 1.0
 		var a2 := rng.randf_range(0.0, TAU)
-		var rr2 := sqrt(rng.randf()) * (ARENA_RADIUS - 1.0)
+		var rr2 := sqrt(rng.randf()) * 5.2
 		var flower_color: Color = [Color(1, 0.45, 0.55), Color(1, 0.85, 0.3),
 				Color(0.95, 0.95, 1), Color(0.75, 0.5, 1)][i % 4]
-		_add_sphere(stage, 0.1, Vector3(cos(a2) * rr2, 0.1, sin(a2) * rr2), flower_color)
-	for i in 10:
-		var a3 := rng.randf_range(0.0, TAU)
-		var rr3 := rng.randf_range(ARENA_RADIUS - 2.2, ARENA_RADIUS - 0.8)
-		_add_sphere(stage, rng.randf_range(0.2, 0.45),
-				Vector3(cos(a3) * rr3, 0.1, sin(a3) * rr3), rock, Vector3(1, 0.65, 1))
-	_build_orange_tree(stage, Vector3(-8.6, 0, -5.6))
-	_build_orange_tree(stage, Vector3(8.6, 0, -5.6))
-	_build_orange_tree(stage, Vector3(-9.4, 0, 2.8))
-	_build_orange_tree(stage, Vector3(9.4, 0, 2.8))
+		_add_sphere(stage, 0.1, Vector3(side3 * 7.2 + cos(a2) * rr2, 0.1, sin(a2) * rr2 * 0.8), flower_color)
 
 	# Fondo en anillo: montañas, colinas con nieve, nubes y sol.
 	for i in 10:
@@ -394,7 +417,7 @@ func _build_stage() -> void:
 		mm.radial_segments = 7
 		mountain.mesh = mm
 		mountain.position = Vector3(cos(a4) * 34.0, 0.0, sin(a4) * 34.0)
-		mountain.material_override = _mat(Color(0.22, 0.42, 0.66))
+		mountain.material_override = _mat(Color(0.12, 0.42, 0.26))
 		stage.add_child(mountain)
 	for i in 7:
 		var a5 := PI + float(i) / 6.0 * PI # arco trasero
@@ -408,8 +431,8 @@ func _build_stage() -> void:
 		hill.position = Vector3(cos(a5) * 27.0, -0.5, sin(a5) * 27.0)
 		hill.material_override = _mat(Color(0.16, 0.52, 0.34))
 		stage.add_child(hill)
-		_add_sphere(stage, 1.15, hill.position + Vector3(0, 3.6, 0),
-				Color(0.97, 0.99, 1.0), Vector3(1, 0.55, 1))
+		_add_sphere(stage, 1.6, hill.position + Vector3(0, 3.4, 0),
+				Color(0.16, 0.55, 0.24), Vector3(1.3, 0.7, 1))
 	for i in 10:
 		var cloud := Node3D.new()
 		cloud.position = Vector3(randf_range(-26.0, 26.0), randf_range(8.0, 14.0),
@@ -486,6 +509,57 @@ func _build_stage() -> void:
 						Color(0.96, 0.8, 0.62))
 
 
+func _build_barrel(parent: Node3D, base: Vector3) -> void:
+	var barrel := MeshInstance3D.new()
+	var bm := CylinderMesh.new()
+	bm.top_radius = 0.42
+	bm.bottom_radius = 0.42
+	bm.height = 1.0
+	bm.radial_segments = 14
+	barrel.mesh = bm
+	barrel.position = base
+	barrel.material_override = _mat(Color(0.58, 0.38, 0.2))
+	parent.add_child(barrel)
+	for dy in [-0.32, 0.32]:
+		var band := MeshInstance3D.new()
+		var tm := TorusMesh.new()
+		tm.inner_radius = 0.40
+		tm.outer_radius = 0.46
+		tm.rings = 20
+		tm.ring_segments = 6
+		band.mesh = tm
+		band.position = base + Vector3(0, dy, 0)
+		band.material_override = _mat(Color(0.3, 0.3, 0.34))
+		parent.add_child(band)
+
+
+func _build_palm(parent: Node3D, base: Vector3, lean: float) -> void:
+	var pos := base
+	for i in 5:
+		var seg := MeshInstance3D.new()
+		var sm := CylinderMesh.new()
+		sm.top_radius = 0.17 - float(i) * 0.015
+		sm.bottom_radius = 0.20 - float(i) * 0.015
+		sm.height = 1.05
+		sm.radial_segments = 9
+		seg.mesh = sm
+		pos += Vector3(lean * 0.22, 0.95, 0)
+		seg.position = pos
+		seg.rotation.z = lean * -0.22
+		seg.material_override = _mat(Color(0.52, 0.38, 0.24))
+		parent.add_child(seg)
+	var top := pos + Vector3(lean * 0.25, 0.55, 0)
+	for i in 7:
+		var a := float(i) / 7.0 * TAU
+		var leaf := _add_sphere(parent, 1.15, top + Vector3(cos(a) * 1.15, 0.28 - absf(sin(a)) * 0.2, sin(a) * 1.15),
+				Color(0.16, 0.62, 0.24), Vector3(1.5, 0.22, 0.55))
+		leaf.rotation.y = -a
+		leaf.rotation.z = cos(a) * -0.45
+	for i in 3:
+		_add_sphere(parent, 0.22, top + Vector3(cos(float(i) * 2.1) * 0.35, -0.28, sin(float(i) * 2.1) * 0.35),
+				Color(0.42, 0.3, 0.16))
+
+
 func _build_orange_tree(parent: Node3D, base: Vector3) -> void:
 	var trunk := MeshInstance3D.new()
 	var tm := CylinderMesh.new()
@@ -539,7 +613,7 @@ func _create_fighters(p_player_char: String) -> void:
 	player = FighterScript.new()
 	player.setup(player_char, platforms, self)
 	add_child(player)
-	player.reset_for_match(Vector3(-3.5, 0.0, 1.5), 1)
+	player.reset_for_match(Vector3(-6.0, 0.0, 0), 1)
 	cpu = FighterScript.new()
 	cpu.setup(cpu_char, platforms, self)
 	add_child(cpu)
@@ -837,7 +911,7 @@ func _layout_touch_controls() -> void:
 
 func reset_camera() -> void:
 	cam_yaw = 0.0
-	cam_pitch = 0.34
+	cam_pitch = 0.18
 	cam_zoom = 1.0
 
 
@@ -858,7 +932,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			_cam_drag_id = -1 if mb.pressed else -2
 	elif event is InputEventMouseMotion and _cam_drag_id == -1:
 		var mm := event as InputEventMouseMotion
-		cam_yaw = clampf(cam_yaw - mm.relative.x * 0.005, -1.15, 1.15)
+		cam_yaw = clampf(cam_yaw - mm.relative.x * 0.002, -0.35, 0.35)
 		cam_pitch = clampf(cam_pitch + mm.relative.y * 0.004, -0.12, 0.75)
 	elif event is InputEventScreenTouch:
 		var t := event as InputEventScreenTouch
@@ -885,7 +959,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				cam_zoom = clampf(cam_zoom * _pinch_dist / dist, 0.55, 1.6)
 			_pinch_dist = dist
 		elif _cam_drag_id == d.index:
-			cam_yaw = clampf(cam_yaw - d.relative.x * 0.006, -1.15, 1.15)
+			cam_yaw = clampf(cam_yaw - d.relative.x * 0.0025, -0.35, 0.35)
 			cam_pitch = clampf(cam_pitch + d.relative.y * 0.005, -0.12, 0.75)
 
 
@@ -926,7 +1000,7 @@ func _physics_process(delta: float) -> void:
 	var input := _read_player_input()
 	player.step(fdelta, input.move, input.jump, input.attack, input.special, cpu,
 			input.extra)
-	if _gameplay_test:
+	if _test_mode:
 		cpu.step(fdelta, Vector3.ZERO, false, false, false, player,
 				{"shield_held": _test_cpu_shield, "shield_pressed": false,
 				"attack_held": false, "grab_pressed": false,
@@ -966,8 +1040,14 @@ func _physics_process(delta: float) -> void:
 			sparks.erase(s)
 			s.node.queue_free()
 
+	_check_river(player)
+	_check_river(cpu)
 	_check_blast_zones(player)
 	_check_blast_zones(cpu)
+	for strip in river_strips:
+		strip.position.z += delta * 3.2
+		if strip.position.z > 13.0:
+			strip.position.z -= 26.0
 	_update_hud()
 	_update_camera(delta)
 
@@ -1007,8 +1087,8 @@ func _physics_process(delta: float) -> void:
 			# Pose de gameplay Smash: Papita cargando smash con Final listo,
 			# rival tras su burbuja de escudo, bola Smash flotando y los
 			# cuatro botones grandes (ESCUDO incluido).
-			player.position = Vector3(-2.6, 0, 0.8)
-			cpu.position = Vector3(1.7, 0, -0.7)
+			player.position = Vector3(-4.6, 0, 0)
+			cpu.position = Vector3(-2.3, 0, 0)
 			player.velocity = Vector3.ZERO
 			cpu.velocity = Vector3.ZERO
 			player.facing_dir = Vector3(0.85, 0, 0.35).normalized()
@@ -1016,28 +1096,28 @@ func _physics_process(delta: float) -> void:
 			player.percent = 42.0
 			cpu.percent = 96.0
 			player.final_ready = true
-			player._charging = true
-			player.charge_amount = 0.85
+			player._attack_kind = "punch"
+			player._attack_anim = 0.20 # puñetazo extendido en la captura
 			cpu.shielding = true
 			cpu.shield_health = 72.0
 			_ai_timer = 99.0
 			_ai_move = Vector3.ZERO
 			_ai_shield_held = true
 			_ai_shield_time = 99.0
-			_touch["attack"] = true # mantiene la carga smash de la pose
+			_touch["attack"] = false
 			if not _test_flags.has("shot_ball"):
 				_test_flags["shot_ball"] = true
 				_spawn_item("smash_ball")
-				items[0].node.position = Vector3(-5.9, 5.4, 2.6)
+				items[0].node.position = Vector3(0, 4.6, -3.5)
 				_banner.text = ""
 			else:
-				items[0].node.position = Vector3(-5.9, 5.4 + sin(_screenshot_time * 3.0) * 0.15, 2.6)
+				items[0].node.position = Vector3(0, 4.6 + sin(_screenshot_time * 3.0) * 0.15, -3.5)
 			joystick.set_forced(Vector2(0.72, -0.55))
 			_joy_value = Vector2.ZERO
 			(touch_buttons["shield"] as Control).set_forced(true)
-			cam_yaw = -0.14
-			cam_pitch = 0.34
-			cam_zoom = 0.82
+			cam_yaw = 0.0
+			cam_pitch = 0.18
+			cam_zoom = 0.70
 			if _screenshot_time > 1.1:
 				_screenshot_mode = false
 				await RenderingServer.frame_post_draw
@@ -1049,7 +1129,9 @@ func _physics_process(delta: float) -> void:
 				print("SMASH_SHOT_SAVED ", out, " ", img.get_size())
 				get_tree().quit()
 	if _test_mode:
-		if _gameplay_test:
+		if _stage_test:
+			_run_stage_test(delta)
+		elif _gameplay_test:
 			_run_gameplay_test(delta)
 		elif _impact_test:
 			_run_impact_test(delta)
@@ -1057,6 +1139,86 @@ func _physics_process(delta: float) -> void:
 			_run_papita_test(delta)
 		else:
 			_run_test(delta)
+
+
+func _run_stage_test(delta: float) -> void:
+	# Puñetazo conecta, escudo en el borde no sale de la arena y el KO
+	# solo llega con knockback fuerte (zonas de KO alejadas).
+	_test_time += delta
+	var t := _test_time
+	if t < 0.08 and not _test_flags.has("punch_placed"):
+		_test_flags["punch_placed"] = true
+		_ai_timer = 99.0
+		_ai_move = Vector3.ZERO
+		player.position = Vector3(-8.0, 0, 0)
+		player.facing_dir = Vector3.RIGHT
+		player.velocity = Vector3.ZERO
+		player.on_ground = true
+		cpu.position = Vector3(-6.5, 0, 0)
+		cpu.percent = 0.0
+		cpu.velocity = Vector3.ZERO
+		_touch["attack"] = true
+	elif t < 0.3:
+		_touch["attack"] = false
+		cpu.position = Vector3(-6.5, 0, 0)
+		cpu.velocity = Vector3.ZERO
+		cpu.shielding = false
+		_ai_shield_held = false
+	elif t < 0.55 and not _test_flags.has("punch"):
+		_test_flags["punch"] = cpu.percent > 0.0 and player._attack_kind == "punch"
+		# Escudo en el borde: rival golpea fuerte y el defensor no sale.
+		cpu.position = Vector3(12.7, 0, 0)
+		cpu.velocity = Vector3.ZERO
+		cpu.percent = 90.0
+		cpu.shield_health = 100.0
+		cpu.on_ground = true
+		cpu.hitstun = 0.0
+		cpu.invuln = 0.0
+		_test_cpu_shield = true
+		player.position = Vector3(10.9, 0, 0)
+		player.facing_dir = Vector3.RIGHT
+		player.velocity = Vector3.ZERO
+		player.attack_cooldown = 0.0
+		_test_flags["lives_before"] = cpu.lives
+		_touch["attack"] = true
+	elif t < 1.15:
+		_touch["attack"] = false
+		_ai_timer = 99.0
+		_ai_move = Vector3.ZERO
+	elif t < 1.35 and not _test_flags.has("shield_edge"):
+		var radial := Vector2(cpu.position.x - 7.2, cpu.position.z).length()
+		_test_flags["shield_edge"] = radial <= 6.2 and cpu.lives == int(_test_flags["lives_before"]) and cpu.percent == 90.0
+		_test_cpu_shield = false
+		# Sin escudo y con % alto, un smash cargado sí lo manda fuera.
+		cpu.shielding = false
+		cpu.position = Vector3(12.2, 0, 0)
+		cpu.velocity = Vector3.ZERO
+		cpu.percent = 170.0
+		cpu.hitstun = 0.0
+		cpu.invuln = 0.0
+		player.position = Vector3(10.4, 0, 0)
+		player.facing_dir = Vector3.RIGHT
+		player.velocity = Vector3.ZERO
+		player.attack_cooldown = 0.0
+		_touch["attack"] = true
+	elif t < 2.35:
+		_ai_timer = 99.0
+		_ai_move = Vector3.ZERO
+		_ai_shield_held = false
+		cpu.shielding = false
+		if cpu.hitstun <= 0.0 and Vector2(cpu.position.x, cpu.position.z).length() < ARENA_RADIUS:
+			cpu.position = Vector3(12.2, 0, 0)
+			cpu.velocity = Vector3.ZERO
+	elif t < 2.5:
+		_touch["attack"] = false # suelta la patada smash cargada
+	elif t > 6.5 and not _test_flags.has("done"):
+		_test_flags["done"] = true
+		_test_flags["ko"] = cpu.lives == int(_test_flags["lives_before"]) - 1
+		print("SMASH_STAGE_TEST punch=", _test_flags.get("punch"),
+				" shield_edge=", _test_flags.get("shield_edge"),
+				" ko_strong=", _test_flags.get("ko"),
+				" cpu_pos=", cpu.position, " cpu_lives=", cpu.lives)
+		get_tree().quit()
 
 
 func _run_gameplay_test(delta: float) -> void:
@@ -1100,7 +1262,7 @@ func _run_gameplay_test(delta: float) -> void:
 		_test_flags["charge"] = cpu.percent > 16.0
 		_test_flags["charge_percent"] = cpu.percent
 		# Recuperación Up-B fuera de la arena, sin saltos.
-		player.position = Vector3(12.5, 0.5, 0)
+		player.position = Vector3(ARENA_RADIUS + 2.5, 0.5, 0)
 		player.velocity = Vector3(2, -6, 0)
 		player.on_ground = false
 		player.jumps_left = 0
@@ -1246,7 +1408,7 @@ func _run_test(delta: float) -> void:
 	elif t < 0.9 and not _test_flags.has("moved"):
 		_joy_value = Vector2.ZERO
 		var st: Vector3 = _test_flags["start"]
-		_test_flags["moved"] = absf(player.position.x - st.x) > 0.5 and absf(player.position.z - st.z) > 0.5
+		_test_flags["moved"] = absf(player.position.x - st.x) > 0.5 and absf(player.position.z) < 0.01
 		# Coloca al rival delante y golpea.
 		cpu.position = player.position + player.facing_dir * 1.4
 		cpu.percent = 0.0
@@ -1270,7 +1432,7 @@ func _run_test(delta: float) -> void:
 		_test_flags["hit"] = cpu.percent > 0.0
 		# KO: rival con mucho % golpeado hacia fuera y fuera de la arena.
 		cpu.percent = 150.0
-		cpu.position = Vector3(ARENA_RADIUS + 9.0, 2.0, 0)
+		cpu.position = Vector3(BLAST_RADIUS + 1.0, 2.0, 0)
 		cpu.velocity = Vector3(12, 4, 0)
 		_test_flags["lives_before"] = cpu.lives
 	elif t > 3.2 and not _test_flags.has("done"):
@@ -1285,7 +1447,7 @@ func _run_test(delta: float) -> void:
 
 
 func _run_papita_test(delta: float) -> void:
-	# Verificación de Super Papita: cabezazo y rodada-patata arrollando.
+	# Verificación de Super Papita: puñetazo y rodada-patata arrollando.
 	_test_time += delta
 	var t := _test_time
 	if t < 0.1 and not _test_flags.has("placed"):
@@ -1299,14 +1461,14 @@ func _run_papita_test(delta: float) -> void:
 		_touch["attack"] = true
 	elif t < 0.25:
 		_touch["attack"] = false
-	elif t < 0.6 and not _test_flags.has("headbutt"):
-		_test_flags["headbutt"] = cpu.percent > 0.0
+	elif t < 0.6 and not _test_flags.has("punch"):
+		_test_flags["punch"] = cpu.percent > 0.0
 		# Rodada: rival a unos metros, Papita rueda y lo arrolla.
-		player.position = Vector3(-4.0, 0, 0)
+		player.position = Vector3(-10.5, 0, 0)
 		player.velocity = Vector3.ZERO
 		player.facing_dir = Vector3.RIGHT
 		player.special_cooldown = 0.0
-		cpu.position = Vector3(0.5, 0, 0)
+		cpu.position = Vector3(-5.5, 0, 0)
 		cpu.velocity = Vector3.ZERO
 		cpu.percent = 0.0
 		cpu.invuln = 0.0
@@ -1324,14 +1486,14 @@ func _run_papita_test(delta: float) -> void:
 		_ai_timer = 99.0
 		_ai_move = Vector3.ZERO
 		cpu.shielding = false
-		if player.position.x < -1.2:
-			cpu.position = Vector3(0.5, 0, 0)
+		if player.position.x < -7.0:
+			cpu.position = Vector3(-5.5, 0, 0)
 			cpu.velocity = Vector3.ZERO
 	elif t > 2.2 and not _test_flags.has("done"):
 		_test_flags["done"] = true
 		_test_flags["rolled"] = player.position.x > float(_test_flags.get("roll_start_x", -4.0)) + 3.0
 		_test_flags["roll_hit"] = cpu.percent > 0.0
-		print("SMASH_PAPITA_TEST headbutt=", _test_flags.get("headbutt"),
+		print("SMASH_PAPITA_TEST punch=", _test_flags.get("punch"),
 				" rolled=", _test_flags.get("rolled"),
 				" roll_hit=", _test_flags.get("roll_hit"),
 				" player_char=", player.char_id, " cpu_char=", cpu.char_id)
@@ -1363,10 +1525,9 @@ func _read_player_input() -> Dictionary:
 			Input.get_joy_axis(0, JOY_AXIS_LEFT_Y))
 	if stick.length() > 0.25:
 		screen = stick.limit_length(1.0)
-	var basis := _camera_basis()
-	var move: Vector3 = basis.right * screen.x + basis.fwd * (-screen.y)
-	if move.length() > 1.0:
-		move = move.normalized()
+	# 2.5D: eje horizontal del joystick mueve; el vertical baja de
+	# plataforma / recuperación / esquiva según contexto.
+	var move := Vector3(clampf(screen.x, -1.0, 1.0), 0, 0)
 	var jump_now: bool = Input.is_key_pressed(KEY_SPACE) or _touch.jump \
 			or Input.is_joy_button_pressed(0, JOY_BUTTON_A)
 	var attack_now: bool = Input.is_key_pressed(KEY_J) or Input.is_key_pressed(KEY_Z) \
@@ -1494,11 +1655,29 @@ func _update_ai(delta: float) -> void:
 	if randf() < 0.04:
 		_ai_jump = true
 
+func _check_river(f: Node3D) -> void:
+	# Caer al río no es KO: salpica, +6% y la corriente te devuelve a la
+	# orilla más cercana. Solo hay KO si sales despedido lejos de verdad.
+	if f.respawn_timer > 0.0 or f.dead:
+		return
+	if absf(f.position.x) < 3.6 and absf(f.position.z) < 11.0 and f.position.y < -1.1:
+		f.percent += 6.0
+		var side := 1.0 if f.position.x >= 0.0 else -1.0
+		f.position = Vector3(side * 4.6, 2.2, clampf(f.position.z, -4.0, 4.0))
+		f.velocity = Vector3(side * 2.0, 7.0, 0)
+		f.hitstun = 0.25
+		f.invuln = maxf(f.invuln, 0.8)
+		f.jumps_left = 2
+		f.recovery_used = false
+		spawn_hit_spark(Vector3(0, -0.6, f.position.z), Color(0.4, 0.75, 1.0))
+		show_banner_text("¡AL RÍO! +6%", 0.8)
+
+
 func _check_blast_zones(f: Node3D) -> void:
 	if state != "fight" or f.respawn_timer > 0.0 or f.dead:
 		return
 	var radial := Vector2(f.position.x, f.position.z).length()
-	var out: bool = radial > BLAST_RADIUS or f.position.y < BLAST_Y_LOW \
+	var out: bool = absf(f.position.x) > BLAST_RADIUS or f.position.y < BLAST_Y_LOW \
 			or f.position.y > BLAST_Y_HIGH
 	if not out:
 		return
@@ -1537,7 +1716,7 @@ func _process(delta: float) -> void:
 		if f.has_meta("respawn_at") and Time.get_ticks_msec() >= int(f.get_meta("respawn_at")):
 			f.remove_meta("respawn_at")
 			if not f.dead:
-				f.respawn(Vector3(-2.5 if f == player else 2.5, 7.5, 0))
+				f.respawn(Vector3(-6.0 if f == player else 6.0, 7.5, 0))
 				f.facing_dir = Vector3(1, 0, 0) if f == player else Vector3(-1, 0, 0)
 
 
@@ -1942,21 +2121,16 @@ func spawn_dust(pos: Vector3, strength := 1.0) -> void:
 func _update_camera(delta: float) -> void:
 	if player == null or cpu == null:
 		return
+	# Cámara lateral dinámica estilo Smash: encuadra a ambos, se acerca y
+	# aleja según la separación y sigue la acción con leve parallax.
 	var mid: Vector3 = (player.position + cpu.position) * 0.5
-	var separation: float = player.position.distance_to(cpu.position)
-	# Foco en la acción, sin salirse mucho de la arena.
-	var focus_xz := Vector2(mid.x, mid.z)
-	if focus_xz.length() > 6.0:
-		focus_xz = focus_xz.normalized() * 6.0
-	var focus := Vector3(focus_xz.x, clampf(1.4 + mid.y * 0.3, 1.3, 5.5), focus_xz.y)
+	var separation: float = absf(player.position.x - cpu.position.x)
+	var focus := Vector3(clampf(mid.x * 0.72, -7.5, 7.5),
+			clampf(1.6 + mid.y * 0.35, 1.5, 5.2), 0)
 	_shake = maxf(0.0, _shake - delta * 1.8)
 	_zoom_pulse = maxf(0.0, _zoom_pulse - delta * 0.22)
-	var dist := clampf(19.5 + separation * 0.75, 20.0, 31.0) * cam_zoom * (1.0 - _zoom_pulse)
-	var offset := Vector3(
-			sin(cam_yaw) * cos(cam_pitch),
-			sin(cam_pitch),
-			cos(cam_yaw) * cos(cam_pitch)) * dist
-	var target := focus + offset
+	var dist := clampf(18.5 + separation * 0.85, 19.0, 31.0) * cam_zoom * (1.0 - _zoom_pulse)
+	var target := focus + Vector3(cam_yaw * 5.0, 2.2 + cam_pitch * 7.0, dist)
 	camera.position = camera.position.lerp(target, minf(1.0, delta * 5.0))
 	if _shake > 0.0:
 		var amp := _shake * _shake * 0.55
