@@ -70,6 +70,15 @@ var _cam_drag_id := -2 # -2 ninguno, -1 ratón, >=0 dedo
 var _pinch: Dictionary = {}
 var _pinch_dist := 0.0
 var _screenshot_time := 0.0
+# --- Paquete de impacto ---
+var _shake := 0.0
+var _zoom_pulse := 0.0
+var _slowmo_timer := 0.0
+var _time_factor := 1.0
+var _trails: Array = []
+var _impact_test := false
+var last_hitstop := 0.0
+var hit_count := 0
 
 
 func _ready() -> void:
@@ -92,6 +101,10 @@ func _ready() -> void:
 		_test_mode = true
 		_papita_test = true
 		start_match("papita")
+	if "--smash-impact-test" in OS.get_cmdline_user_args():
+		_test_mode = true
+		_impact_test = true
+		start_match("banana")
 
 
 # ------------------------------------------------------------ construcción --
@@ -825,18 +838,35 @@ func _physics_process(delta: float) -> void:
 		_update_camera(delta)
 		return
 
+	# Cámara lenta breve en KO: solo luchadores/proyectiles; cámara,
+	# partículas y HUD siguen a tiempo real.
+	if _slowmo_timer > 0.0:
+		_slowmo_timer -= delta
+		_time_factor = lerpf(_time_factor, 0.3, minf(1.0, delta * 18.0))
+	else:
+		_time_factor = lerpf(_time_factor, 1.0, minf(1.0, delta * 6.0))
+	var fdelta := delta * _time_factor
 	var input := _read_player_input()
-	player.step(delta, input.move, input.jump, input.attack, input.special, cpu)
-	_update_ai(delta)
-	cpu.step(delta, _ai_move, _ai_jump, _ai_attack, _ai_special, player)
+	player.step(fdelta, input.move, input.jump, input.attack, input.special, cpu)
+	_update_ai(fdelta)
+	cpu.step(fdelta, _ai_move, _ai_jump, _ai_attack, _ai_special, player)
+	_separate_fighters()
 	_ai_jump = false
 	_ai_attack = false
 	_ai_special = false
 
 	for p in projectiles.duplicate():
-		if not p.step(delta):
+		if not p.step(fdelta):
 			projectiles.erase(p)
 			p.queue_free()
+	for tr in _trails.duplicate():
+		tr.life -= delta
+		var k: float = clampf(tr.life / tr.max_life, 0.0, 1.0)
+		tr.node.scale = Vector3.ONE * tr.size * k
+		(tr.node.material_override as StandardMaterial3D).albedo_color.a = 0.4 * k
+		if tr.life <= 0.0:
+			_trails.erase(tr)
+			tr.node.queue_free()
 	for s in sparks.duplicate():
 		s.life -= delta
 		s.node.scale = Vector3.ONE * (1.0 + (0.28 - s.life) * 6.0)
@@ -860,7 +890,7 @@ func _physics_process(delta: float) -> void:
 			cpu.velocity = Vector3.ZERO
 			player.facing_dir = Vector3(0.25, 0, 1).normalized()
 			cpu.facing_dir = Vector3(-0.4, 0, 0.8).normalized()
-			cpu.percent = 42.0
+			cpu.percent = 128.0 # magullado, con estrellas
 		if _screenshot_time > 0.2:
 			joystick.set_forced(Vector2(0.72, -0.55))
 			_joy_value = Vector2.ZERO # solo pose visual, que no mueva a Papita
@@ -870,11 +900,14 @@ func _physics_process(delta: float) -> void:
 			cam_zoom = 0.8
 		if _screenshot_time > 1.18 and not _test_flags.has("shot_roll"):
 			_test_flags["shot_roll"] = true
-			player.position = Vector3(-1.5, 0, -0.4)
-			cpu.position = Vector3(1.9, 0, -1.3)
-			player.facing_dir = Vector3(0.25, 0, 1).normalized()
-			player._try_attack(cpu) # cabezazo de patata, de cara a la cámara
-		if _screenshot_time > 1.38:
+			player.position = Vector3(-3.4, 0, 0.6)
+			cpu.position = Vector3(1.6, 0, -0.9)
+			cpu.percent = 128.0
+			player.facing_dir = Vector3(1, 0, -0.25).normalized()
+			player.special_cooldown = 0.0
+			player._try_special(cpu) # rodada patata con trail hacia el rival
+			spawn_hit_spark(cpu.position + Vector3(0, 1.2, 0), cpu.accent)
+		if _screenshot_time > 1.52:
 			_screenshot_mode = false
 			await RenderingServer.frame_post_draw
 			var img := get_viewport().get_texture().get_image()
@@ -885,10 +918,57 @@ func _physics_process(delta: float) -> void:
 			print("SMASH_SHOT_SAVED ", out, " ", img.get_size())
 			get_tree().quit()
 	if _test_mode:
-		if _papita_test:
+		if _impact_test:
+			_run_impact_test(delta)
+		elif _papita_test:
 			_run_papita_test(delta)
 		else:
 			_run_test(delta)
+
+
+func _run_impact_test(delta: float) -> void:
+	# Hitstop al conectar, magullado a % alto y cámara lenta en KO.
+	_test_time += delta
+	var t := _test_time
+	if _slowmo_timer > 0.0 or _time_factor < 0.85:
+		_test_flags["slowmo_seen"] = true
+	if t < 0.1 and not _test_flags.has("placed"):
+		_test_flags["placed"] = true
+		player.position = Vector3(-1.0, 0, 0)
+		player.facing_dir = Vector3.RIGHT
+		player.invuln = 9.0
+		cpu.position = Vector3(0.4, 0, 0)
+		cpu.percent = 120.0 # magullado: estrellas visibles
+		cpu.velocity = Vector3.ZERO
+		_test_flags["hits_before"] = hit_count
+		_touch["attack"] = true
+	elif t < 0.2:
+		_touch["attack"] = false
+		cpu.position = player.position + Vector3(1.4, 0, 0)
+		cpu.velocity = Vector3.ZERO
+	elif t < 0.45 and not _test_flags.has("hitstop"):
+		if hit_count > int(_test_flags.get("hits_before", 0)):
+			_test_flags["hitstop"] = last_hitstop > 0.03
+			_test_flags["shake"] = _shake > 0.0 or _zoom_pulse > 0.0
+			_test_flags["stars"] = cpu._stars != null and cpu._stars.visible
+	elif t < 0.7 and not _test_flags.has("ko_placed"):
+		_test_flags["ko_placed"] = true
+		cpu.percent = 160.0
+		cpu.position = Vector3(BLAST_RADIUS + 1.0, 3.0, 0)
+		cpu.velocity = Vector3(10, 2, 0)
+		_test_flags["lives_before"] = cpu.lives
+	elif t > 1.6 and not _test_flags.has("done"):
+		_test_flags["done"] = true
+		_test_flags["slowmo"] = bool(_test_flags.get("slowmo_seen", false))
+		_test_flags["ko"] = cpu.lives == int(_test_flags.get("lives_before", 3)) - 1
+		print("SMASH_IMPACT_TEST hitstop=", _test_flags.get("hitstop"),
+				" last_hitstop=", last_hitstop,
+				" shake_or_zoom=", _test_flags.get("shake"),
+				" bruise_stars=", _test_flags.get("stars"),
+				" ko=", _test_flags.get("ko"),
+				" slowmo=", _test_flags.get("slowmo"),
+				" time_factor=", _time_factor)
+		get_tree().quit()
 
 
 func _run_test(delta: float) -> void:
@@ -898,8 +978,10 @@ func _run_test(delta: float) -> void:
 	if t < 0.8:
 		# El jugador corre en diagonal (X y Z a la vez) vía joystick simulado.
 		_joy_value = Vector2(0.8, -0.6)
+		player.invuln = 5.0 # que la IA no desvíe la trayectoria del test
 		if not _test_flags.has("start"):
 			_test_flags["start"] = player.position
+			cpu.position = Vector3(7.0, 0, -6.0)
 	elif t < 0.9 and not _test_flags.has("moved"):
 		_joy_value = Vector2.ZERO
 		var st: Vector3 = _test_flags["start"]
@@ -1082,6 +1164,9 @@ func _check_blast_zones(f: Node3D) -> void:
 		clamped.z = cr.y
 	clamped.y = clampf(clamped.y, -6.0, 13.0)
 	spawn_ko_burst(clamped, f.accent)
+	_shake = maxf(_shake, 0.55)
+	_zoom_pulse = maxf(_zoom_pulse, 0.07)
+	_slowmo_timer = 0.95 if f.lives <= 1 else 0.55 # KO final: más lenta
 	if f.lives <= 0:
 		f.dead = true
 		f.visible = false
@@ -1114,6 +1199,76 @@ func _end_match(winner: Node3D) -> void:
 	_over_title.text = "¡GANA %s!" % winner.display_name.to_upper()
 	_over_layer.visible = true
 	_show_banner("", 0.0)
+
+
+func on_hit(attacker: Node3D, defender: Node3D, damage: float, knock_scale: float) -> void:
+	# Hitstop selectivo: atacante y defensor se congelan unos frames,
+	# más con golpes fuertes y % alto. Cámara y partículas no se paran.
+	var hs := clampf(0.035 + damage * 0.004 + defender.percent * 0.00035
+			+ (knock_scale - 1.0) * 0.05, 0.04, 0.14)
+	last_hitstop = hs
+	hit_count += 1
+	defender.hitstop = maxf(defender.hitstop, hs)
+	if attacker != null and is_instance_valid(attacker):
+		attacker.hitstop = maxf(attacker.hitstop, hs)
+	if knock_scale >= 1.08 or defender.percent >= 90.0:
+		_shake = maxf(_shake, 0.28 + clampf(defender.percent / 400.0, 0.0, 0.3))
+		_zoom_pulse = maxf(_zoom_pulse, 0.045)
+
+
+func _separate_fighters() -> void:
+	# Empujón suave sin jitter: separa el solape y cancela la velocidad
+	# que los acerca, sin teletransportes bruscos.
+	if player.respawn_timer > 0.0 or cpu.respawn_timer > 0.0:
+		return
+	var delta_pos: Vector3 = cpu.position - player.position
+	if absf(delta_pos.y) > 1.6:
+		return
+	delta_pos.y = 0.0
+	var dist := delta_pos.length()
+	var min_dist := 1.05
+	if dist >= min_dist:
+		return
+	var axis := delta_pos.normalized() if dist > 0.01 else Vector3.RIGHT
+	var push := (min_dist - dist) * 0.5
+	player.position -= axis * push
+	cpu.position += axis * push
+	for f in [player, cpu]:
+		var dir_sign := -1.0 if f == player else 1.0
+		var closing: float = Vector3(f.velocity.x, 0, f.velocity.z).dot(axis) * dir_sign
+		if closing < 0.0:
+			f.velocity.x -= axis.x * closing * dir_sign
+			f.velocity.z -= axis.z * closing * dir_sign
+
+
+func spawn_trail(pos: Vector3, color: Color, size := 0.5) -> void:
+	var node := MeshInstance3D.new()
+	var mesh := SphereMesh.new()
+	mesh.radius = 0.5
+	mesh.height = 1.0
+	mesh.radial_segments = 10
+	mesh.rings = 6
+	node.mesh = mesh
+	node.position = pos
+	node.scale = Vector3.ONE * size
+	var m := StandardMaterial3D.new()
+	m.albedo_color = Color(color.r, color.g, color.b, 0.4)
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.emission_enabled = true
+	m.emission = color
+	m.emission_energy_multiplier = 0.8
+	node.material_override = m
+	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(node)
+	_trails.append({"node": node, "life": 0.32, "max_life": 0.32, "size": size})
+	if _trails.size() > 90:
+		var old_tr: Dictionary = _trails.pop_front()
+		old_tr.node.queue_free()
+
+
+func spawn_sweat(pos: Vector3) -> void:
+	_burst(pos, Color(0.75, 0.9, 1.0, 0.9), 5, 1.8, 0.7, -6.0)
 
 
 func spawn_projectile(owner_fighter: Node3D, target: Node3D) -> void:
@@ -1199,11 +1354,17 @@ func _update_camera(delta: float) -> void:
 	if focus_xz.length() > 6.0:
 		focus_xz = focus_xz.normalized() * 6.0
 	var focus := Vector3(focus_xz.x, clampf(1.4 + mid.y * 0.3, 1.3, 5.5), focus_xz.y)
-	var dist := clampf(19.5 + separation * 0.75, 20.0, 31.0) * cam_zoom
+	_shake = maxf(0.0, _shake - delta * 1.8)
+	_zoom_pulse = maxf(0.0, _zoom_pulse - delta * 0.22)
+	var dist := clampf(19.5 + separation * 0.75, 20.0, 31.0) * cam_zoom * (1.0 - _zoom_pulse)
 	var offset := Vector3(
 			sin(cam_yaw) * cos(cam_pitch),
 			sin(cam_pitch),
 			cos(cam_yaw) * cos(cam_pitch)) * dist
 	var target := focus + offset
 	camera.position = camera.position.lerp(target, minf(1.0, delta * 5.0))
+	if _shake > 0.0:
+		var amp := _shake * _shake * 0.55
+		camera.position += Vector3(randf_range(-amp, amp), randf_range(-amp, amp),
+				randf_range(-amp, amp))
 	camera.look_at(focus, Vector3.UP)

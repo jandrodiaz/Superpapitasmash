@@ -11,6 +11,7 @@ var life := 0.0
 var has_hit := false
 var _spin := 0.0
 var _returning := false
+var _trail_timer := 0.0
 
 
 func setup(p_kind: String, p_owner: Node3D, p_target: Node3D) -> void:
@@ -53,6 +54,12 @@ func step(delta: float) -> bool:
 			return false
 
 	position += velocity * delta
+	if kind == "boomerang":
+		_trail_timer -= delta
+		if _trail_timer <= 0.0 and is_instance_valid(owner_fighter) \
+				and owner_fighter.game != null and owner_fighter.game.has_method("spawn_trail"):
+			_trail_timer = 0.03
+			owner_fighter.game.spawn_trail(position, Color(1.0, 0.83, 0.12), 0.42)
 
 	if not has_hit and target != null and is_instance_valid(target):
 		var center: Vector3 = target.position + Vector3(0.0, 1.05, 0.0)
@@ -61,7 +68,7 @@ func step(delta: float) -> bool:
 			dir = dir.normalized() if dir.length() > 0.05 else Vector3.RIGHT
 			var damage := 9.0 if kind == "boomerang" else 11.0
 			var knock := 0.95 if kind == "boomerang" else 1.2
-			if target.take_hit(damage, dir, knock):
+			if target.take_hit(damage, dir, knock, owner_fighter):
 				has_hit = true
 				if kind == "faba":
 					return false # la fabona se estampa

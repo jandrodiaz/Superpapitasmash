@@ -47,6 +47,43 @@ var leg_l: Node3D
 var _roll_timer := 0.0
 var _roll_dir := Vector3.RIGHT
 var _roll_hit_done := false
+# --- Paquete de impacto: hitstop, buffer, anticipación y peso ---
+var hitstop := 0.0
+var _buf_jump := 0.0
+var _buf_attack := 0.0
+var _buf_special := 0.0
+var _windup := 0.0
+var _pending := "" # "", "attack", "special", "roll"
+var _pending_opp: Node3D = null
+var _recoil := 0.0
+var _recoil_dir := Vector3.ZERO
+var _prev_hvel := Vector3.ZERO
+var _lean := Vector2.ZERO # x lateral, y frontal (suavizado)
+var _jump_stretch := 0.0
+var _land_squash := 0.0
+var _spin_angle := 0.0
+var _bounce_done := false
+var _trail_timer := 0.0
+var _bruise_timer := 0.0
+var _mats: Array = [] # ShaderMaterial con rim + magullado
+var _stars: Node3D = null
+const RIM_SHADER := """
+shader_type spatial;
+render_mode diffuse_lambert, specular_schlick_ggx;
+uniform vec4 albedo : source_color = vec4(1.0);
+uniform vec4 rim_color : source_color = vec4(0.75, 0.88, 1.0, 1.0);
+uniform float rim_strength = 0.55;
+uniform float bruise = 0.0;
+uniform float flash = 0.0;
+void fragment() {
+	float fres = pow(1.0 - clamp(dot(normalize(NORMAL), normalize(VIEW)), 0.0, 1.0), 3.0);
+	vec3 col = mix(albedo.rgb, vec3(0.52, 0.13, 0.11), bruise * 0.38);
+	ALBEDO = col;
+	ROUGHNESS = 0.62;
+	SPECULAR = 0.35;
+	EMISSION = rim_color.rgb * fres * rim_strength + vec3(1.0, 0.25, 0.18) * flash * 0.55;
+}
+"""
 
 
 func setup(p_char_id: String, p_platforms: Array, p_game: Node) -> void:
@@ -80,6 +117,14 @@ func reset_for_match(spawn: Vector3, p_facing: int) -> void:
 	respawn_timer = 0.0
 	dead = false
 	_roll_timer = 0.0
+	hitstop = 0.0
+	_buf_jump = 0.0
+	_buf_attack = 0.0
+	_buf_special = 0.0
+	_windup = 0.0
+	_pending = ""
+	_recoil = 0.0
+	_spin_angle = 0.0
 	visible = true
 	jumps_left = 2
 	on_ground = false
@@ -95,6 +140,10 @@ func respawn(spawn: Vector3) -> void:
 	jumps_left = 2
 	on_ground = false
 	_roll_timer = 0.0
+	hitstop = 0.0
+	_windup = 0.0
+	_pending = ""
+	_spin_angle = 0.0
 	visible = true
 
 
@@ -102,31 +151,60 @@ func respawn(spawn: Vector3) -> void:
 ## (magnitud 0..1, ya relativa a la cámara). Lucha 3D, no en línea.
 func step(delta: float, move_dir: Vector3, jump_pressed: bool,
 		attack_pressed: bool, special_pressed: bool, opponent: Node3D) -> void:
+	# Input buffer (~0,15 s): la pulsación se guarda aunque estés en
+	# hitstop/hitstun o en la recuperación de la acción anterior.
+	_buf_jump = maxf(0.0, _buf_jump - delta)
+	_buf_attack = maxf(0.0, _buf_attack - delta)
+	_buf_special = maxf(0.0, _buf_special - delta)
+	if jump_pressed:
+		_buf_jump = 0.15
+	if attack_pressed:
+		_buf_attack = 0.15
+	if special_pressed:
+		_buf_special = 0.15
+	# Hitstop selectivo: este luchador se congela unos frames; la cámara,
+	# las partículas y el otro sistema siguen (main no se detiene).
+	if hitstop > 0.0:
+		hitstop = maxf(0.0, hitstop - delta)
+		return
 	attack_cooldown = maxf(0.0, attack_cooldown - delta)
 	special_cooldown = maxf(0.0, special_cooldown - delta)
 	invuln = maxf(0.0, invuln - delta)
 	_attack_anim = maxf(0.0, _attack_anim - delta)
 	_special_anim = maxf(0.0, _special_anim - delta)
 	_flash = maxf(0.0, _flash - delta)
+	_recoil = maxf(0.0, _recoil - delta)
+	_jump_stretch = maxf(0.0, _jump_stretch - delta)
+	_land_squash = maxf(0.0, _land_squash - delta)
 
 	if respawn_timer > 0.0:
 		respawn_timer -= delta
 		visible = false
 		return
 	visible = true
+	# Anticipación: la acción se prepara unos frames y luego sale.
+	if _windup > 0.0:
+		_windup -= delta
+		if _windup <= 0.0:
+			_resolve_pending()
 
 	# Rodada-patata de Super Papita: avanza rodando y arrolla al rival.
 	if _roll_timer > 0.0:
 		_roll_timer -= delta
 		velocity.x = _roll_dir.x * 13.5
 		velocity.z = _roll_dir.z * 13.5
-		if game != null and game.has_method("spawn_dust"):
-			game.spawn_dust(position, 0.8)
+		_trail_timer -= delta
+		if game != null and _trail_timer <= 0.0:
+			_trail_timer = 0.03
+			if game.has_method("spawn_trail"):
+				game.spawn_trail(position + Vector3(0, 0.75, 0), accent, 0.55)
+			if game.has_method("spawn_dust"):
+				game.spawn_dust(position, 0.8)
 		if opponent != null and not _roll_hit_done:
 			var to_o: Vector3 = opponent.position - position
 			to_o.y = 0.0
 			if to_o.length() < 1.7 and absf(opponent.position.y - position.y) < 1.9:
-				if opponent.take_hit(10.0, _roll_dir, 1.2):
+				if opponent.take_hit(10.0, _roll_dir, 1.2, self):
 					_roll_hit_done = true
 	var controlled := hitstun <= 0.0 and _roll_timer <= 0.0
 	hitstun = maxf(0.0, hitstun - delta)
@@ -143,18 +221,32 @@ func step(delta: float, move_dir: Vector3, jump_pressed: bool,
 		var accel := 60.0 if on_ground else 26.0
 		velocity.x = move_toward(velocity.x, target_v.x, accel * delta)
 		velocity.z = move_toward(velocity.z, target_v.z, accel * delta)
-		if jump_pressed and jumps_left > 0:
+		if _buf_jump > 0.0 and jumps_left > 0:
+			_buf_jump = 0.0
 			velocity.y = JUMP_VEL if on_ground else DOUBLE_JUMP_VEL
 			jumps_left -= 1
 			on_ground = false
-		if attack_pressed:
+			_jump_stretch = 0.18
+			_squash = 0.0
+		if _buf_attack > 0.0 and attack_cooldown <= 0.0 and _pending == "":
+			_buf_attack = 0.0
 			_try_attack(opponent)
-		if special_pressed:
+		if _buf_special > 0.0 and special_cooldown <= 0.0 and _pending == "":
+			_buf_special = 0.0
 			_try_special(opponent)
-	elif on_ground:
-		velocity.x = move_toward(velocity.x, 0.0, 40.0 * delta)
-		velocity.z = move_toward(velocity.z, 0.0, 40.0 * delta)
+	elif hitstun > 0.0:
+		# Knockback con curva: salida explosiva, frenado progresivo
+		# (fricción proporcional a la velocidad, más en el suelo).
+		var hs := Vector2(velocity.x, velocity.z).length()
+		var drag := (2.6 if on_ground else 1.15) + hs * 0.055
+		var f := exp(-drag * delta)
+		velocity.x *= f
+		velocity.z *= f
+		if on_ground and hs < 0.6:
+			velocity.x = 0.0
+			velocity.z = 0.0
 
+	var fall_speed := velocity.y
 	velocity.y = maxf(velocity.y - GRAVITY * delta, -MAX_FALL)
 	var prev_y := position.y
 	position += velocity * delta
@@ -171,8 +263,20 @@ func step(delta: float, move_dir: Vector3, jump_pressed: bool,
 					landed = true
 					break
 	if landed:
-		on_ground = true
-		jumps_left = 2
+		# Rebote al tocar suelo despedido con mucho %: bota una vez.
+		if hitstun > 0.0 and percent >= 70.0 and fall_speed < -9.0 and not _bounce_done:
+			_bounce_done = true
+			velocity.y = clampf(-fall_speed * 0.42, 4.0, 9.0)
+			velocity.x *= 0.72
+			velocity.z *= 0.72
+			_land_squash = 0.22
+			hitstun = maxf(hitstun, 0.28)
+			if game != null and game.has_method("spawn_dust"):
+				game.spawn_dust(position, 1.6)
+		else:
+			on_ground = true
+			jumps_left = 2
+			_land_squash = clampf(-fall_speed * 0.014, 0.06, 0.24)
 	elif on_ground:
 		var supported := false
 		for p in platforms:
@@ -186,7 +290,7 @@ func step(delta: float, move_dir: Vector3, jump_pressed: bool,
 			jumps_left = 1
 
 	if on_ground and not _was_ground and velocity.y <= 0.0:
-		_squash = 0.16
+		_squash = maxf(_squash, _land_squash)
 		if game != null and game.has_method("spawn_dust"):
 			game.spawn_dust(position, 1.0)
 	_was_ground = on_ground
@@ -197,60 +301,85 @@ func step(delta: float, move_dir: Vector3, jump_pressed: bool,
 			_dust_timer = 0.16
 			if game != null and game.has_method("spawn_dust"):
 				game.spawn_dust(position - Vector3(velocity.x, 0, velocity.z).normalized() * 0.35, 0.55)
+	# Magullado: a % muy alto suda/humea al moverse.
+	if percent >= 105.0:
+		_bruise_timer -= delta
+		if _bruise_timer <= 0.0:
+			_bruise_timer = 0.22
+			if game != null and game.has_method("spawn_sweat"):
+				game.spawn_sweat(position + Vector3(0, 1.9, 0))
 	_animate(delta, move_dir if controlled else Vector3.ZERO)
 
 
 func _try_attack(opponent: Node3D) -> void:
 	if attack_cooldown > 0.0:
 		return
+	# Anticipación + recuperación: total ~0,38 s, el golpe sale a los 0,08.
 	attack_cooldown = 0.38
-	_attack_anim = 0.22
-	if opponent == null:
-		return
-	var to_opp: Vector3 = opponent.position - position
-	var dy := to_opp.y
-	to_opp.y = 0.0
-	var dist := to_opp.length()
-	var reach := 2.25 if char_id == "papita" else 2.0 # cabezazo de patata
-	if dist < reach and absf(dy) < 1.8:
-		var dir3 := to_opp.normalized() if dist > 0.05 else facing_dir
-		# Golpea hacia donde mira (o a bocajarro en cualquier dirección).
-		if dist < 0.85 or dir3.dot(facing_dir) > 0.25:
-			facing_dir = dir3
-			facing = 1 if dir3.x >= 0.0 else -1
-			if char_id == "papita":
-				opponent.take_hit(8.0, dir3, 1.08)
-			else:
-				opponent.take_hit(7.0, dir3, 1.0)
+	_attack_anim = 0.34
+	_windup = 0.08
+	_pending = "attack"
+	_pending_opp = opponent
 
 
 func _try_special(opponent: Node3D) -> void:
 	if special_cooldown > 0.0 or game == null:
 		return
+	_special_anim = 0.42
+	_windup = 0.12
+	_pending_opp = opponent
 	if char_id == "papita":
-		# ¡Rodada patata! Se encoge y rueda hacia donde mira arrollando.
 		special_cooldown = 1.5
+		_pending = "roll" # se encoge (anticipación) y luego rueda
+	else:
+		special_cooldown = 1.15
+		_pending = "special"
+
+
+func _resolve_pending() -> void:
+	var kind := _pending
+	var opponent := _pending_opp
+	_pending = ""
+	_pending_opp = null
+	if kind == "attack":
+		if opponent == null or not is_instance_valid(opponent):
+			return
+		var to_opp: Vector3 = opponent.position - position
+		var dy := to_opp.y
+		to_opp.y = 0.0
+		var dist := to_opp.length()
+		var reach := 2.25 if char_id == "papita" else 2.0
+		if dist < reach and absf(dy) < 1.8:
+			var dir3 := to_opp.normalized() if dist > 0.05 else facing_dir
+			if dist < 0.85 or dir3.dot(facing_dir) > 0.25:
+				facing_dir = dir3
+				facing = 1 if dir3.x >= 0.0 else -1
+				if char_id == "papita":
+					opponent.take_hit(8.0, dir3, 1.08, self)
+				else:
+					opponent.take_hit(7.0, dir3, 1.0, self)
+	elif kind == "special":
+		if game != null:
+			game.spawn_projectile(self, opponent)
+	elif kind == "roll":
 		_special_anim = 0.62
 		_roll_timer = 0.62
 		_roll_hit_done = false
 		_roll_dir = facing_dir
-		if opponent != null:
+		if opponent != null and is_instance_valid(opponent):
 			var to_o: Vector3 = opponent.position - position
 			to_o.y = 0.0
 			if to_o.length() > 0.05 and to_o.length() < 7.0:
 				_roll_dir = to_o.normalized()
 				facing_dir = _roll_dir
 				facing = 1 if _roll_dir.x >= 0.0 else -1
-		velocity.y = maxf(velocity.y, 2.2) # pequeño bote al arrancar a rodar
-		return
-	special_cooldown = 1.15
-	_special_anim = 0.35
-	game.spawn_projectile(self, opponent)
+		velocity.y = maxf(velocity.y, 2.2)
 
 
 ## Recibe un golpe: sube el porcentaje y sale despedido tanto más lejos
 ## cuanto mayor sea el porcentaje acumulado. Devuelve true si impactó.
-func take_hit(damage: float, dir: Vector3, knock_scale: float) -> bool:
+func take_hit(damage: float, dir: Vector3, knock_scale: float,
+		attacker: Node3D = null) -> bool:
 	if invuln > 0.0 or respawn_timer > 0.0 or dead:
 		return false
 	percent += damage
@@ -263,11 +392,18 @@ func take_hit(damage: float, dir: Vector3, knock_scale: float) -> bool:
 	velocity.y = (4.5 + percent * 0.115) * knock_scale
 	hitstun = minf(0.22 + percent * 0.0045, 0.85)
 	_roll_timer = 0.0
+	_windup = 0.0
+	_pending = "" # te cortan la anticipación
+	_bounce_done = false
+	_recoil = 0.28
+	_recoil_dir = d
 	on_ground = false
 	jumps_left = mini(jumps_left, 1)
 	_flash = 0.18
 	if game != null:
 		game.spawn_hit_spark(position + Vector3(0.0, 1.1, 0.0), accent)
+		if game.has_method("on_hit"):
+			game.on_hit(attacker, self, damage, knock_scale)
 	return true
 
 
@@ -286,15 +422,46 @@ func _animate(delta: float, move_dir: Vector3) -> void:
 	body_root.position.y = bob
 	body_root.position.z = 0.0
 	_squash = maxf(0.0, _squash - delta)
-	var squash_k := sin(clampf(_squash / 0.16, 0.0, 1.0) * PI) * 0.22
-	var stretch := clampf(absf(velocity.y) * 0.008, 0.0, 0.14) if not on_ground else 0.0
+	var squash_k := sin(clampf(_squash / 0.2, 0.0, 1.0) * PI) * 0.26
+	var stretch := clampf(absf(velocity.y) * 0.009, 0.0, 0.16) if not on_ground else 0.0
+	if _jump_stretch > 0.0:
+		stretch += sin(clampf(_jump_stretch / 0.18, 0.0, 1.0) * PI) * 0.2
+	# Anticipación: se encoge/echa atrás antes de golpear o lanzar.
+	var wind := 0.0
+	if _windup > 0.0:
+		wind = 1.0 - clampf(_windup / 0.12, 0.0, 1.0)
+		squash_k += wind * 0.14
 	body_root.scale = Vector3(1.0 + squash_k - stretch * 0.5, 1.0 - squash_k + stretch, 1.0 + squash_k * 0.6)
-	body_root.rotation.x = lerpf(body_root.rotation.x, clampf(hspeed * 0.02, 0.0, 0.18), minf(1.0, delta * 10.0))
-	if char_id == "papita" and _attack_anim > 0.0:
+	# Inclinación por aceleración/frenado, relativa a donde mira.
+	var hvel := Vector3(velocity.x, 0, velocity.z)
+	var accel := (hvel - _prev_hvel) / maxf(delta, 0.001)
+	_prev_hvel = hvel
+	var side := Vector3(-facing_dir.z, 0, facing_dir.x)
+	var lean_target := Vector2(
+			clampf(accel.dot(side) * 0.006, -0.3, 0.3),
+			clampf(hspeed * 0.018 + accel.dot(facing_dir) * 0.005, -0.22, 0.34))
+	_lean = _lean.lerp(lean_target, minf(1.0, delta * 8.0))
+	body_root.rotation.x = _lean.y - wind * 0.28
+	body_root.rotation.z = _lean.x
+	if char_id == "papita" and _attack_anim > 0.0 and _windup <= 0.0:
 		# Cabezazo: todo el cuerpo de patata se lanza hacia delante.
-		var ht := 1.0 - _attack_anim / 0.22
-		body_root.rotation.x = sin(ht * PI) * 0.5
-		body_root.position.z = sin(ht * PI) * 0.35
+		var ht := clampf(1.0 - _attack_anim / 0.26, 0.0, 1.0)
+		body_root.rotation.x = sin(ht * PI) * 0.55
+		body_root.position.z = sin(ht * PI) * 0.38
+	# Recoil: torso/cabeza se echan hacia atrás al recibir el golpe.
+	if _recoil > 0.0:
+		var rk := sin(clampf(_recoil / 0.28, 0.0, 1.0) * PI)
+		var back := -_recoil_dir
+		body_root.rotation.x += rk * 0.42 * back.dot(facing_dir)
+		body_root.rotation.z += rk * 0.42 * back.dot(side)
+		body_root.position.z -= rk * 0.14
+	# Giro al salir despedido, proporcional al % (tumble en el aire).
+	if hitstun > 0.0 and not on_ground and percent >= 45.0 and _roll_timer <= 0.0:
+		_spin_angle += delta * clampf(percent * 0.045, 2.0, 9.0)
+		body_root.rotation.x += sin(_spin_angle) * 0.85
+		body_root.rotation.z += cos(_spin_angle) * 0.45
+	elif on_ground:
+		_spin_angle = 0.0
 	if _roll_timer > 0.0:
 		# Rodando como una patata: giro completo y cuerpo encogido.
 		var rt := 1.0 - _roll_timer / 0.62
@@ -333,12 +500,19 @@ func _animate(delta: float, move_dir: Vector3) -> void:
 	var arm_r_rot := swing
 	var arm_l_rot := -swing
 	if _attack_anim > 0.0:
-		var t := 1.0 - _attack_anim / 0.22
-		arm_r_rot = -sin(t * PI) * 1.9 # puñetazo hacia delante
-	if _special_anim > 0.0:
-		var t2 := 1.0 - _special_anim / 0.35
-		arm_r_rot = -sin(t2 * PI) * 2.6 # lanzamiento por encima de la cabeza
-		arm_l_rot = sin(t2 * PI) * 0.8
+		if _windup > 0.0:
+			arm_r_rot = 0.9 # anticipación: brazo atrás
+		else:
+			var t := clampf(1.0 - _attack_anim / 0.26, 0.0, 1.0)
+			arm_r_rot = -sin(t * PI) * 2.0 # puñetazo hacia delante
+	if _special_anim > 0.0 and _roll_timer <= 0.0:
+		if _windup > 0.0:
+			arm_r_rot = 1.1
+			arm_l_rot = -0.5
+		else:
+			var t2 := clampf(1.0 - _special_anim / 0.3, 0.0, 1.0)
+			arm_r_rot = -sin(t2 * PI) * 2.6 # lanzamiento por encima de la cabeza
+			arm_l_rot = sin(t2 * PI) * 0.8
 	if not on_ground and hitstun <= 0.0:
 		arm_r_rot = -0.7
 		arm_l_rot = 0.7
@@ -355,14 +529,31 @@ func _animate(delta: float, move_dir: Vector3) -> void:
 		model.visible = true
 	var pop := 1.3 + _flash * 0.9
 	model.scale = Vector3.ONE * pop
+	# Magullado según %: tinte rojizo progresivo + destello al impactar.
+	var bruise := clampf((percent - 35.0) / 110.0, 0.0, 1.0)
+	for m in _mats:
+		(m as ShaderMaterial).set_shader_parameter("bruise", bruise)
+		(m as ShaderMaterial).set_shader_parameter("flash", clampf(_flash * 3.0, 0.0, 1.0))
+	if _stars != null:
+		_stars.visible = percent >= 80.0 and respawn_timer <= 0.0
+		if _stars.visible:
+			_stars.rotation.y += delta * 4.5
+			_stars.position.y = 2.35 + sin(Time.get_ticks_msec() * 0.008) * 0.07
 
 
 # ---------------------------------------------------------------- modelos --
 
-func _mat(color: Color) -> StandardMaterial3D:
-	var m := StandardMaterial3D.new()
-	m.albedo_color = color
-	m.roughness = 0.65
+func _mat(color: Color) -> ShaderMaterial:
+	# Rim light barato (fresnel) + tinte de magullado, sin efectos caros.
+	var m := ShaderMaterial.new()
+	var sh := Shader.new()
+	sh.code = RIM_SHADER
+	m.shader = sh
+	m.set_shader_parameter("albedo", color)
+	var rim := accent.lerp(Color(0.75, 0.88, 1.0), 0.55)
+	m.set_shader_parameter("rim_color", rim)
+	m.set_shader_parameter("rim_strength", 0.5)
+	_mats.append(m)
 	return m
 
 
@@ -457,6 +648,31 @@ func _build_model() -> void:
 		_build_papita(body_root)
 	else:
 		_build_faba(body_root)
+	# Estrellas de magullado sobre la cabeza (visibles a % alto).
+	_stars = Node3D.new()
+	_stars.position = Vector3(0, 2.35, 0)
+	_stars.visible = false
+	add_child(_stars)
+	for i in 3:
+		var st := MeshInstance3D.new()
+		var sm := SphereMesh.new()
+		sm.radius = 0.15
+		sm.height = 0.3
+		sm.radial_segments = 6
+		sm.rings = 4
+		st.mesh = sm
+		var a := float(i) / 3.0 * TAU
+		st.position = Vector3(cos(a) * 0.52, sin(a * 2.0) * 0.08, sin(a) * 0.52)
+		st.scale = Vector3(1.6, 0.45, 0.45)
+		var stm := StandardMaterial3D.new()
+		stm.albedo_color = Color(1.0, 0.85, 0.2)
+		stm.emission_enabled = true
+		stm.emission = Color(1.0, 0.75, 0.15)
+		stm.emission_energy_multiplier = 1.8
+		stm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		st.material_override = stm
+		st.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_stars.add_child(st)
 
 
 func _build_arms(parent: Node3D, sleeve: Color, glove: Color, y: float, spread: float) -> void:
@@ -477,10 +693,13 @@ func _build_face(parent: Node3D, eye_y: float, eye_z: float, spread: float) -> v
 		_add(parent, _sphere(0.105), Vector3(s * spread, eye_y, eye_z), Color.WHITE)
 		_add(parent, _sphere(0.055), Vector3(s * spread, eye_y, eye_z + 0.075), Color(0.08, 0.08, 0.14))
 		var glint := _add(parent, _sphere(0.022), Vector3(s * spread + 0.025, eye_y + 0.035, eye_z + 0.125), Color.WHITE)
-		glint.material_override.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		glint.material_override.emission_enabled = true
-		glint.material_override.emission = Color.WHITE
-		glint.material_override.emission_energy_multiplier = 1.5
+		var gm := StandardMaterial3D.new()
+		gm.albedo_color = Color.WHITE
+		gm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		gm.emission_enabled = true
+		gm.emission = Color.WHITE
+		gm.emission_energy_multiplier = 1.5
+		glint.material_override = gm
 		# Mejillas rosadas.
 		_add(parent, _sphere(0.085), Vector3(s * (spread + 0.17), eye_y - 0.17, eye_z - 0.02),
 				Color(1.0, 0.62, 0.6), Vector3.ZERO, Vector3(1, 0.7, 0.45))
@@ -589,10 +808,13 @@ func _build_papita(parent: Node3D) -> void:
 		_add(parent, _sphere(0.14), Vector3(s * 0.25, 1.62, 0.41), Color.WHITE)
 		_add(parent, _sphere(0.065), Vector3(s * 0.25, 1.62, 0.52), Color(0.063, 0.063, 0.188))
 		var glint := _add(parent, _sphere(0.024), Vector3(s * 0.25 + 0.03, 1.66, 0.575), Color.WHITE)
-		glint.material_override.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		glint.material_override.emission_enabled = true
-		glint.material_override.emission = Color.WHITE
-		glint.material_override.emission_energy_multiplier = 1.5
+		var gm := StandardMaterial3D.new()
+		gm.albedo_color = Color.WHITE
+		gm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		gm.emission_enabled = true
+		gm.emission = Color.WHITE
+		gm.emission_energy_multiplier = 1.5
+		glint.material_override = gm
 	_add(parent, _box(Vector3(0.15, 0.26, 0.05)), Vector3(0.16, 1.29, 0.42),
 			Color(1.0, 0.435, 0.569)) # #ff6f91
 	# Insignia dorada con la P azul tinta en la barriga.

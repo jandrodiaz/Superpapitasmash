@@ -35,6 +35,16 @@ del escenario hasta dejarle sin sus **3 vidas**.
   arrastre.
 - También funciona con mando (stick izquierdo, A saltar, X golpe, B especial).
 
+El combate tiene **hitstop** al conectar (atacante y defensor se congelan
+unos frames, más con golpes fuertes y % alto), **cámara de impacto** con
+micro-shake y ligero zoom, **cámara lenta breve en el KO**, luchadores que
+se ven **magullados** según sube su % (tinte rojizo, estrellas sobre la
+cabeza y sudor a % muy alto), animación con anticipación, recuperación,
+recoil e inclinación por aceleración, **input buffer** de ~0,15 s para que
+no se pierdan pulsaciones, rim light por personaje y trails en la rodada
+de Super Papita y en el boomerang. Todo con renderer Compatibility y
+efectos baratos para mantener 60 FPS en web móvil.
+
 ## Abrirlo en Godot 4
 
 1. Instala [Godot 4.3](https://godotengine.org/download) (o cualquier 4.x).
