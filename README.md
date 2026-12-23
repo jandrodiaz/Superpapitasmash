@@ -1,4 +1,4 @@
-# Super Papita Smash 🍌🫘
+# Super Papita Smash
 
 Juego de peleas 3D estilo Smash Bros con los personajes de la **Patrulla
 Cítrica**, hecho en **Godot 4**. Primera versión jugable: **Superbanana**
@@ -12,19 +12,22 @@ No hay barra de vida: cada golpe sube el **porcentaje** del rival, y cuanto
 más porcentaje tenga, más lejos saldrá despedido. Gana quien eche al otro
 del escenario hasta dejarle sin sus **3 vidas**.
 
-- **Moverse:** A/D o flechas ← →
-- **Saltar:** W, ↑ o Espacio (pulsa otra vez en el aire para el doble salto)
+- **Moverse en 3D por la arena circular:** joystick virtual 360 (táctil),
+  WASD o flechas, relativo a la cámara
+- **Saltar:** Espacio (pulsa otra vez en el aire para el doble salto)
 - **Golpe:** J (o Z)
 - **Especial:** K (o X)
   - Superbanana lanza su **cáscara boomerang**, que va y vuelve.
   - Fabio la Faba lanza una **fabona en arco** que pega fuerte.
-- **Táctil:** botones grandes y multitáctil en pantalla (◀ ▶ a la izquierda;
-  SALTO, GOLPE y ESPECIAL a la derecha): puedes mantener la dirección con un
-  pulgar y saltar o golpear con el otro. Solo aparecen en pantallas táctiles.
+- **Táctil:** joystick único de 360 grados abajo a la izquierda, como el de
+  Superpapita Mansion, y botones grandes SALTO, GOLPE y ESPECIAL a la
+  derecha, con iconos dibujados y tamaño proporcional a la pantalla:
+  multitáctil real, un pulgar mueve y el otro salta o golpea. Solo aparecen
+  en pantallas táctiles.
 - **Cámara:** arrastra con el ratón o con un dedo en una zona libre de la
   pantalla para girar la vista alrededor del escenario; rueda del ratón o
   pellizco para acercar/alejar, y tecla **C** o botón **Vista** para volver a
-  la vista lateral clásica. Los botones táctiles tienen prioridad sobre el
+  la vista por defecto. Los botones táctiles tienen prioridad sobre el
   arrastre.
 - También funciona con mando (stick izquierdo, A saltar, X golpe, B especial).
 
@@ -38,7 +41,8 @@ del escenario hasta dejarle sin sus **3 vidas**.
 Todo el juego se construye por código: `scripts/main.gd` (escenario,
 cámara, HUD, menús e IA), `scripts/fighter.gd` (luchadores y sus modelos
 con primitivas), `scripts/projectile.gd` (ataques especiales) y
-`scripts/touch_button.gd` (botones táctiles multitáctil).
+`scripts/touch_button.gd` (botones táctiles multitáctil) y
+`scripts/joystick.gd` (joystick virtual 360).
 
 ## Exportar a web
 

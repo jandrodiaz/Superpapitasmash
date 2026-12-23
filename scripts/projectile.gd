@@ -17,14 +17,15 @@ func setup(p_kind: String, p_owner: Node3D, p_target: Node3D) -> void:
 	kind = p_kind
 	owner_fighter = p_owner
 	target = p_target
-	var dir := float(p_owner.facing)
-	position = p_owner.position + Vector3(dir * 0.7, 1.35, 0.25)
+	var dir: Vector3 = p_owner.facing_dir
+	position = p_owner.position + dir * 0.7 + Vector3(0, 1.35, 0)
+	rotation.y = atan2(dir.x, dir.z)
 	if kind == "boomerang":
-		velocity = Vector3(dir * 15.0, 1.2, 0.0)
+		velocity = dir * 15.0 + Vector3(0, 1.2, 0)
 		life = 1.7
 		_build_boomerang()
 	else:
-		velocity = Vector3(dir * 7.5, 9.5, 0.0)
+		velocity = dir * 7.5 + Vector3(0, 9.5, 0)
 		life = 2.4
 		_build_faba()
 
@@ -40,7 +41,7 @@ func step(delta: float) -> bool:
 		if not _returning and life < 1.15:
 			_returning = true
 		if _returning and is_instance_valid(owner_fighter):
-			var to_owner: Vector3 = (owner_fighter.position + Vector3(0, 1.2, 0.25)) - position
+			var to_owner: Vector3 = (owner_fighter.position + Vector3(0, 1.2, 0)) - position
 			if to_owner.length() < 0.55:
 				return false
 			velocity = velocity.lerp(to_owner.normalized() * 16.0, minf(1.0, delta * 5.0))
@@ -52,12 +53,12 @@ func step(delta: float) -> bool:
 			return false
 
 	position += velocity * delta
-	position.z = 0.25
 
 	if not has_hit and target != null and is_instance_valid(target):
 		var center: Vector3 = target.position + Vector3(0.0, 1.05, 0.0)
 		if position.distance_to(center) < 0.85:
-			var dir := 1 if velocity.x >= 0.0 else -1
+			var dir := Vector3(velocity.x, 0, velocity.z)
+			dir = dir.normalized() if dir.length() > 0.05 else Vector3.RIGHT
 			var damage := 9.0 if kind == "boomerang" else 11.0
 			var knock := 0.95 if kind == "boomerang" else 1.2
 			if target.take_hit(damage, dir, knock):

@@ -15,7 +15,8 @@ var accent := Color(1.0, 0.85, 0.15)
 var percent := 0.0
 var lives := 3
 var velocity := Vector3.ZERO
-var facing := 1 # 1 derecha, -1 izquierda
+var facing := 1 # compatibilidad: signo X de facing_dir
+var facing_dir := Vector3.RIGHT # dirección 3D a la que mira (horizontal)
 var on_ground := false
 var jumps_left := 2
 var hitstun := 0.0
@@ -25,7 +26,7 @@ var invuln := 0.0
 var respawn_timer := 0.0
 var dead := false
 
-var platforms: Array = [] # diccionarios {x1, x2, top}
+var platforms: Array = [] # diccionarios {center: Vector2(x,z), radius, top}
 var game: Node = null # referencia a main.gd, para proyectiles y efectos
 
 var model: Node3D
@@ -60,6 +61,7 @@ func setup(p_char_id: String, p_platforms: Array, p_game: Node) -> void:
 func reset_for_match(spawn: Vector3, p_facing: int) -> void:
 	position = spawn
 	facing = p_facing
+	facing_dir = Vector3(float(p_facing), 0, 0)
 	percent = 0.0
 	lives = 3
 	velocity = Vector3.ZERO
@@ -86,8 +88,9 @@ func respawn(spawn: Vector3) -> void:
 	visible = true
 
 
-## Avanza un paso de física. input_dir: -1, 0 o 1.
-func step(delta: float, input_dir: float, jump_pressed: bool,
+## Avanza un paso de física. move_dir: dirección 3D deseada en XZ
+## (magnitud 0..1, ya relativa a la cámara). Lucha 3D, no en línea.
+func step(delta: float, move_dir: Vector3, jump_pressed: bool,
 		attack_pressed: bool, special_pressed: bool, opponent: Node3D) -> void:
 	attack_cooldown = maxf(0.0, attack_cooldown - delta)
 	special_cooldown = maxf(0.0, special_cooldown - delta)
@@ -104,13 +107,19 @@ func step(delta: float, input_dir: float, jump_pressed: bool,
 
 	var controlled := hitstun <= 0.0
 	hitstun = maxf(0.0, hitstun - delta)
+	move_dir.y = 0.0
+	if move_dir.length() > 1.0:
+		move_dir = move_dir.normalized()
 
 	if controlled:
-		if input_dir != 0.0:
-			facing = 1 if input_dir > 0.0 else -1
-		var target_vx := input_dir * MOVE_SPEED
-		var accel := 60.0 if on_ground else 28.0
-		velocity.x = move_toward(velocity.x, target_vx, accel * delta)
+		if move_dir.length() > 0.08:
+			# Se encara hacia donde se mueve; al atacar, hacia el rival si está cerca.
+			facing_dir = facing_dir.slerp(move_dir.normalized(), minf(1.0, delta * 16.0)).normalized()
+			facing = 1 if facing_dir.x >= 0.0 else -1
+		var target_v := move_dir * MOVE_SPEED
+		var accel := 60.0 if on_ground else 26.0
+		velocity.x = move_toward(velocity.x, target_v.x, accel * delta)
+		velocity.z = move_toward(velocity.z, target_v.z, accel * delta)
 		if jump_pressed and jumps_left > 0:
 			velocity.y = JUMP_VEL if on_ground else DOUBLE_JUMP_VEL
 			jumps_left -= 1
@@ -121,17 +130,18 @@ func step(delta: float, input_dir: float, jump_pressed: bool,
 			_try_special(opponent)
 	elif on_ground:
 		velocity.x = move_toward(velocity.x, 0.0, 40.0 * delta)
+		velocity.z = move_toward(velocity.z, 0.0, 40.0 * delta)
 
 	velocity.y = maxf(velocity.y - GRAVITY * delta, -MAX_FALL)
 	var prev_y := position.y
 	position += velocity * delta
-	position.z = 0.0
 
-	# Aterrizaje en plataformas de un solo sentido (solo cayendo).
+	# Aterrizaje en arena/plataformas circulares de un solo sentido (solo cayendo).
 	var landed := false
 	if velocity.y <= 0.0:
 		for p in platforms:
-			if position.x >= p.x1 - 0.25 and position.x <= p.x2 + 0.25:
+			var c: Vector2 = p.center
+			if Vector2(position.x, position.z).distance_to(c) <= p.radius + 0.25:
 				if prev_y >= p.top - 0.02 and position.y <= p.top:
 					position.y = p.top
 					velocity.y = 0.0
@@ -141,29 +151,30 @@ func step(delta: float, input_dir: float, jump_pressed: bool,
 		on_ground = true
 		jumps_left = 2
 	elif on_ground:
-		# ¿Sigue habiendo suelo bajo los pies?
 		var supported := false
 		for p in platforms:
-			if absf(position.y - p.top) < 0.05 and position.x >= p.x1 - 0.25 \
-					and position.x <= p.x2 + 0.25:
+			var c2: Vector2 = p.center
+			if absf(position.y - p.top) < 0.05 and \
+					Vector2(position.x, position.z).distance_to(c2) <= p.radius + 0.25:
 				supported = true
 				break
 		on_ground = supported
 		if not supported and jumps_left == 2:
-			jumps_left = 1 # salir andando de la plataforma deja el doble salto
+			jumps_left = 1
 
 	if on_ground and not _was_ground and velocity.y <= 0.0:
 		_squash = 0.16
 		if game != null and game.has_method("spawn_dust"):
 			game.spawn_dust(position, 1.0)
 	_was_ground = on_ground
-	if on_ground and absf(velocity.x) > 4.5:
+	var hspeed := Vector2(velocity.x, velocity.z).length()
+	if on_ground and hspeed > 4.5:
 		_dust_timer -= delta
 		if _dust_timer <= 0.0:
 			_dust_timer = 0.16
 			if game != null and game.has_method("spawn_dust"):
-				game.spawn_dust(position - Vector3(signf(velocity.x) * 0.35, 0, 0), 0.55)
-	_animate(delta, input_dir if controlled else 0.0)
+				game.spawn_dust(position - Vector3(velocity.x, 0, velocity.z).normalized() * 0.35, 0.55)
+	_animate(delta, move_dir if controlled else Vector3.ZERO)
 
 
 func _try_attack(opponent: Node3D) -> void:
@@ -173,11 +184,17 @@ func _try_attack(opponent: Node3D) -> void:
 	_attack_anim = 0.22
 	if opponent == null:
 		return
-	var dx: float = opponent.position.x - position.x
-	var dy: float = opponent.position.y - position.y
-	if absf(dx) < 1.75 and absf(dy) < 1.7 and (signf(dx) == float(facing) or absf(dx) < 0.5):
-		var dir := facing if dx == 0.0 else int(signf(dx))
-		opponent.take_hit(7.0, dir, 1.0)
+	var to_opp: Vector3 = opponent.position - position
+	var dy := to_opp.y
+	to_opp.y = 0.0
+	var dist := to_opp.length()
+	if dist < 2.0 and absf(dy) < 1.8:
+		var dir3 := to_opp.normalized() if dist > 0.05 else facing_dir
+		# Golpea hacia donde mira (o a bocajarro en cualquier dirección).
+		if dist < 0.85 or dir3.dot(facing_dir) > 0.25:
+			facing_dir = dir3
+			facing = 1 if dir3.x >= 0.0 else -1
+			opponent.take_hit(7.0, dir3, 1.0)
 
 
 func _try_special(opponent: Node3D) -> void:
@@ -190,30 +207,35 @@ func _try_special(opponent: Node3D) -> void:
 
 ## Recibe un golpe: sube el porcentaje y sale despedido tanto más lejos
 ## cuanto mayor sea el porcentaje acumulado. Devuelve true si impactó.
-func take_hit(damage: float, dir: int, knock_scale: float) -> bool:
+func take_hit(damage: float, dir: Vector3, knock_scale: float) -> bool:
 	if invuln > 0.0 or respawn_timer > 0.0 or dead:
 		return false
 	percent += damage
 	var kb := (5.0 + percent * 0.17) * knock_scale
-	velocity.x = float(dir) * kb
+	var d := dir
+	d.y = 0.0
+	d = d.normalized() if d.length() > 0.05 else Vector3.RIGHT
+	velocity.x = d.x * kb
+	velocity.z = d.z * kb
 	velocity.y = (4.5 + percent * 0.115) * knock_scale
 	hitstun = minf(0.22 + percent * 0.0045, 0.85)
 	on_ground = false
 	jumps_left = mini(jumps_left, 1)
 	_flash = 0.18
 	if game != null:
-		game.spawn_hit_spark(position + Vector3(0.0, 1.1, 0.4), accent)
+		game.spawn_hit_spark(position + Vector3(0.0, 1.1, 0.0), accent)
 	return true
 
 
-func _animate(delta: float, input_dir: float) -> void:
+func _animate(delta: float, move_dir: Vector3) -> void:
 	if model == null:
 		return
-	# Orientación suave hacia donde mira (vista lateral 2.5D).
-	var target_rot := float(facing) * 0.55
+	# Orientación 3D: el modelo mira hacia +Z, así que giramos a facing_dir.
+	var target_rot := atan2(facing_dir.x, facing_dir.z)
 	model.rotation.y = lerp_angle(model.rotation.y, target_rot, minf(1.0, delta * 14.0))
 
-	var moving := on_ground and absf(velocity.x) > 0.6
+	var hspeed := Vector2(velocity.x, velocity.z).length()
+	var moving := on_ground and hspeed > 0.6
 	if moving:
 		_walk_time += delta * 11.0
 	var bob := absf(sin(_walk_time)) * 0.1 if moving else sin(Time.get_ticks_msec() * 0.003) * 0.035
@@ -222,20 +244,21 @@ func _animate(delta: float, input_dir: float) -> void:
 	var squash_k := sin(clampf(_squash / 0.16, 0.0, 1.0) * PI) * 0.22
 	var stretch := clampf(absf(velocity.y) * 0.008, 0.0, 0.14) if not on_ground else 0.0
 	body_root.scale = Vector3(1.0 + squash_k - stretch * 0.5, 1.0 - squash_k + stretch, 1.0 + squash_k * 0.6)
-	body_root.rotation.z = lerpf(body_root.rotation.z, clampf(-velocity.x * 0.022, -0.2, 0.2), minf(1.0, delta * 10.0))
+	body_root.rotation.x = lerpf(body_root.rotation.x, clampf(hspeed * 0.02, 0.0, 0.18), minf(1.0, delta * 10.0))
 	if _cape != null:
-		_cape.rotation.x = 0.16 + sin(Time.get_ticks_msec() * 0.006) * 0.12 + clampf(absf(velocity.x) * 0.03, 0.0, 0.35)
+		_cape.rotation.x = 0.16 + sin(Time.get_ticks_msec() * 0.006) * 0.12 + clampf(hspeed * 0.03, 0.0, 0.35)
 	if _shadow_blob != null:
 		var ground_y := -50.0
 		for p in platforms:
-			if position.x >= p.x1 - 0.25 and position.x <= p.x2 + 0.25 and p.top <= position.y + 0.05:
+			var c: Vector2 = p.center
+			if Vector2(position.x, position.z).distance_to(c) <= p.radius + 0.25 and p.top <= position.y + 0.05:
 				ground_y = maxf(ground_y, p.top)
 		if ground_y > -49.0:
 			_shadow_blob.visible = true
-			_shadow_blob.position = Vector3(0, ground_y - position.y + 0.03, 0.05)
+			_shadow_blob.position = Vector3(0, ground_y - position.y + 0.03, 0)
 			var h := clampf(position.y - ground_y, 0.0, 6.0)
 			var sc := clampf(1.0 - h * 0.09, 0.45, 1.0)
-			_shadow_blob.scale = Vector3(sc, 0.12, sc * 0.55)
+			_shadow_blob.scale = Vector3(sc, 0.12, sc)
 		else:
 			_shadow_blob.visible = false
 
@@ -256,15 +279,15 @@ func _animate(delta: float, input_dir: float) -> void:
 	if hitstun > 0.0:
 		arm_r_rot = -2.4
 		arm_l_rot = 2.4
-	arm_r.rotation.z = arm_r_rot
-	arm_l.rotation.z = arm_l_rot
+	arm_r.rotation.x = arm_r_rot
+	arm_l.rotation.x = arm_l_rot
 
 	# Parpadeo de invulnerabilidad y "pop" al recibir un golpe.
 	if invuln > 0.0:
 		model.visible = int(Time.get_ticks_msec() / 110) % 2 == 0
 	else:
 		model.visible = true
-	var pop := 1.12 + _flash * 0.9
+	var pop := 1.3 + _flash * 0.9
 	model.scale = Vector3.ONE * pop
 
 
