@@ -66,3 +66,28 @@ stretch, pensado para web. Ya incluye un preset de exportación **Web** en
 `export_presets.cfg` (sin hilos, para que funcione en GitHub Pages sin
 cabeceras especiales): en Godot, **Proyecto → Exportar → Web**, instala las
 plantillas de exportación si te lo pide y exporta a `build/web/index.html`.
+
+## Mecánicas estilo Smash (adaptadas a la arena 3D)
+
+- **Escudo:** mantén ESCUDO (táctil), L/Mayús (teclado) o gatillos (mando).
+  Bloquea sin subir %, pero se desgasta, encoge y si se rompe aturde.
+  **Escudo + dirección** del joystick = esquiva/rodada (también en el aire,
+  una vez hasta tocar suelo).
+- **Smash cargado:** mantén GOLPE/J en el suelo (brilla y tiembla) y suelta
+  para pegar mucho más fuerte según la carga. Toque corto = golpe normal.
+  En el aire, GOLPE es un ataque aéreo diferenciado.
+- **Recuperación:** ESPECIAL/K en el aire con el joystick hacia arriba (o sin
+  saltos) es el Up-B: tercer salto con impulso, una vez hasta tocar suelo o
+  agarrar el borde de la arena, que te cuelga un instante y te sube solo.
+- **Agarre:** escudo+golpe (o U / Y en mando) cerca del rival; atraviesa el
+  escudo. Lanza con golpe/especial en la dirección del joystick; el agarrado
+  forcejea pulsando botones y a % bajo se suelta antes.
+- **Plataformas:** joystick abajo + salto baja atravesando la plataforma
+  elevada en la que estés.
+- **Objetos:** de vez en cuando cae una **bola Smash** flotante (rómpela a
+  golpes o con proyectiles) y una **manzana** que baja tu % en 18. Quien
+  rompe la bola obtiene el **Final Smash** con ESPECIAL: lluvia de patatas
+  con sombrero (Super Papita), racimo explosivo teledirigido (Superbanana)
+  o fabada volcánica (Fabio). El HUD avisa con «FINAL!» y aura dorada.
+- La IA usa escudo, esquiva, agarre contra escudo, smash cargado ocasional,
+  recuperación, objetos y su Final Smash, sin ser perfecta.

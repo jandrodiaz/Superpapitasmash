@@ -55,6 +55,9 @@ var _buf_special := 0.0
 var _windup := 0.0
 var _pending := "" # "", "attack", "special", "roll"
 var _pending_opp: Node3D = null
+var _pending_damage := 7.0
+var _pending_knock := 1.0
+var _pending_reach := 2.0
 var _recoil := 0.0
 var _recoil_dir := Vector3.ZERO
 var _prev_hvel := Vector3.ZERO
@@ -65,6 +68,35 @@ var _spin_angle := 0.0
 var _bounce_done := false
 var _trail_timer := 0.0
 var _bruise_timer := 0.0
+# --- Mecánicas Smash adaptadas a la arena 3D ---
+var shield_health := 100.0
+var shielding := false
+var shield_stun := 0.0
+var shield_broken_timer := 0.0
+var dodge_timer := 0.0
+var dodge_cooldown := 0.0
+var _dodge_dir := Vector3.RIGHT
+var _air_dodge_used := false
+var charge_amount := 0.0 # 0..1, ataque smash cargado
+var _charging := false
+var _charge_time := 0.0
+var _attack_held_prev := false
+var recovery_used := false
+var recovery_timer := 0.0
+var final_ready := false
+var grabbing: Node3D = null
+var grabbed_by: Node3D = null
+var grab_timer := 0.0
+var _grab_cooldown := 0.0
+var _drop_timer := 0.0
+var _drop_top := -999.0
+var ledge_timer := 0.0
+var _ledge_used := false
+var _ledge_point := Vector3.ZERO
+var _shield_bubble: MeshInstance3D
+var _charge_glow: MeshInstance3D
+var _final_aura: MeshInstance3D
+var _aura_timer := 0.0
 var _mats: Array = [] # ShaderMaterial con rim + magullado
 var _stars: Node3D = null
 const RIM_SHADER := """
@@ -128,6 +160,33 @@ func reset_for_match(spawn: Vector3, p_facing: int) -> void:
 	visible = true
 	jumps_left = 2
 	on_ground = false
+	_reset_smash_state(true)
+
+
+func _reset_smash_state(full: bool) -> void:
+	shield_health = 100.0
+	shielding = false
+	shield_stun = 0.0
+	shield_broken_timer = 0.0
+	dodge_timer = 0.0
+	dodge_cooldown = 0.0
+	_air_dodge_used = false
+	charge_amount = 0.0
+	_charging = false
+	_charge_time = 0.0
+	recovery_used = false
+	recovery_timer = 0.0
+	if full:
+		final_ready = false
+	if grabbing != null and is_instance_valid(grabbing):
+		grabbing.grabbed_by = null
+	grabbing = null
+	grabbed_by = null
+	grab_timer = 0.0
+	_grab_cooldown = 0.0
+	_drop_timer = 0.0
+	ledge_timer = 0.0
+	_ledge_used = false
 
 
 func respawn(spawn: Vector3) -> void:
@@ -145,14 +204,22 @@ func respawn(spawn: Vector3) -> void:
 	_pending = ""
 	_spin_angle = 0.0
 	visible = true
+	_reset_smash_state(false)
 
 
 ## Avanza un paso de física. move_dir: dirección 3D deseada en XZ
 ## (magnitud 0..1, ya relativa a la cámara). Lucha 3D, no en línea.
+## extra: shield_held/pressed, attack_held, grab_pressed, special_up,
+## drop_through (joystick abajo + salto sobre plataforma elevada).
 func step(delta: float, move_dir: Vector3, jump_pressed: bool,
-		attack_pressed: bool, special_pressed: bool, opponent: Node3D) -> void:
-	# Input buffer (~0,15 s): la pulsación se guarda aunque estés en
-	# hitstop/hitstun o en la recuperación de la acción anterior.
+		attack_pressed: bool, special_pressed: bool, opponent: Node3D,
+		extra: Dictionary = {}) -> void:
+	var shield_held: bool = extra.get("shield_held", false)
+	var shield_pressed: bool = extra.get("shield_pressed", false)
+	var attack_held: bool = extra.get("attack_held", attack_pressed)
+	var grab_pressed: bool = extra.get("grab_pressed", false)
+	var special_up: bool = extra.get("special_up", false)
+	var drop_through: bool = extra.get("drop_through", false)
 	_buf_jump = maxf(0.0, _buf_jump - delta)
 	_buf_attack = maxf(0.0, _buf_attack - delta)
 	_buf_special = maxf(0.0, _buf_special - delta)
@@ -162,8 +229,6 @@ func step(delta: float, move_dir: Vector3, jump_pressed: bool,
 		_buf_attack = 0.15
 	if special_pressed:
 		_buf_special = 0.15
-	# Hitstop selectivo: este luchador se congela unos frames; la cámara,
-	# las partículas y el otro sistema siguen (main no se detiene).
 	if hitstop > 0.0:
 		hitstop = maxf(0.0, hitstop - delta)
 		return
@@ -176,19 +241,63 @@ func step(delta: float, move_dir: Vector3, jump_pressed: bool,
 	_recoil = maxf(0.0, _recoil - delta)
 	_jump_stretch = maxf(0.0, _jump_stretch - delta)
 	_land_squash = maxf(0.0, _land_squash - delta)
-
+	shield_stun = maxf(0.0, shield_stun - delta)
+	dodge_cooldown = maxf(0.0, dodge_cooldown - delta)
+	_grab_cooldown = maxf(0.0, _grab_cooldown - delta)
+	_drop_timer = maxf(0.0, _drop_timer - delta)
+	recovery_timer = maxf(0.0, recovery_timer - delta)
+	if shield_broken_timer > 0.0:
+		shield_broken_timer = maxf(0.0, shield_broken_timer - delta)
+		if shield_broken_timer <= 0.0:
+			shield_health = 100.0
 	if respawn_timer > 0.0:
 		respawn_timer -= delta
 		visible = false
 		return
 	visible = true
-	# Anticipación: la acción se prepara unos frames y luego sale.
+	move_dir.y = 0.0
+	if move_dir.length() > 1.0:
+		move_dir = move_dir.normalized()
+
+	# Agarrado: forcejea con cualquier botón; a % bajo se suelta antes.
+	if grabbed_by != null and is_instance_valid(grabbed_by):
+		grab_timer -= delta
+		if jump_pressed or attack_pressed or special_pressed:
+			grab_timer -= 0.22
+		position = grabbed_by.position + grabbed_by.facing_dir * 1.25
+		position.y = grabbed_by.position.y
+		velocity = Vector3.ZERO
+		if grab_timer <= 0.0:
+			grabbed_by.grabbing = null
+			grabbed_by = null
+			invuln = maxf(invuln, 0.25)
+		_animate(delta, Vector3.ZERO)
+		return
+	grabbed_by = null
+
+	# Borde de la arena (ledge): cuelga un instante y sube solo.
+	if ledge_timer > 0.0:
+		ledge_timer -= delta
+		position = _ledge_point + Vector3(0, -1.15, 0)
+		velocity = Vector3.ZERO
+		if ledge_timer <= 0.0:
+			var inward := -Vector3(_ledge_point.x, 0, _ledge_point.z).normalized()
+			position = _ledge_point + inward * 1.1 + Vector3(0, 0.15, 0)
+			velocity = inward * 3.5 + Vector3(0, 5.0, 0)
+			facing_dir = inward
+			jumps_left = 2
+			recovery_used = false
+			_air_dodge_used = false
+			invuln = maxf(invuln, 0.35)
+		_animate(delta, Vector3.ZERO)
+		return
+
 	if _windup > 0.0:
 		_windup -= delta
 		if _windup <= 0.0:
 			_resolve_pending()
 
-	# Rodada-patata de Super Papita: avanza rodando y arrolla al rival.
+	# Rodada-patata de Super Papita.
 	if _roll_timer > 0.0:
 		_roll_timer -= delta
 		velocity.x = _roll_dir.x * 13.5
@@ -206,37 +315,117 @@ func step(delta: float, move_dir: Vector3, jump_pressed: bool,
 			if to_o.length() < 1.7 and absf(opponent.position.y - position.y) < 1.9:
 				if opponent.take_hit(10.0, _roll_dir, 1.2, self):
 					_roll_hit_done = true
-	var controlled := hitstun <= 0.0 and _roll_timer <= 0.0
-	hitstun = maxf(0.0, hitstun - delta)
-	move_dir.y = 0.0
-	if move_dir.length() > 1.0:
-		move_dir = move_dir.normalized()
 
-	if controlled:
+	# Agarre en curso: el rival queda delante; golpe/especial o fin del
+	# tiempo lo lanza en la dirección del joystick.
+	if grabbing != null and is_instance_valid(grabbing):
+		grab_timer -= delta
+		grabbing.position = position + facing_dir * 1.25
+		grabbing.position.y = position.y
+		velocity.x = move_toward(velocity.x, 0.0, 60.0 * delta)
+		velocity.z = move_toward(velocity.z, 0.0, 60.0 * delta)
+		if move_dir.length() > 0.35:
+			facing_dir = move_dir.normalized()
+		if attack_pressed or special_pressed or grab_timer <= 0.0:
+			_throw_grabbed(move_dir)
+	elif grabbing != null:
+		grabbing = null
+
+	var stunned := hitstun > 0.0 or shield_broken_timer > 0.0
+	var controlled := not stunned and _roll_timer <= 0.0 and grabbing == null
+
+	# Escudo / esquiva-rodada (escudo + dirección) y air dodge.
+	# El agarre sale desde el escudo (escudo+golpe), como en Smash.
+	if controlled and grab_pressed and _grab_cooldown <= 0.0 and on_ground:
+		_try_grab(opponent)
+	shielding = false
+	if controlled and shield_pressed and move_dir.length() > 0.42 \
+			and dodge_cooldown <= 0.0 and (on_ground or not _air_dodge_used):
+		_start_dodge(move_dir)
+	elif controlled and shield_held and on_ground and shield_stun <= 0.0 \
+			and shield_broken_timer <= 0.0 and dodge_timer <= 0.0:
+		shielding = true
+		shield_health -= 20.0 * delta
+		if shield_health <= 0.0:
+			_break_shield()
+	elif not shield_held:
+		shield_health = minf(100.0, shield_health + 15.0 * delta)
+
+	# Carga smash: mantener GOLPE en el suelo carga; soltar pega según carga.
+	# Un toque corto sigue siendo el golpe normal de siempre.
+	if _charging:
+		if attack_held and controlled and on_ground and not shielding:
+			_charge_time += delta
+			charge_amount = clampf((_charge_time - 0.16) / 0.85, 0.0, 1.0)
+			if charge_amount > 0.0 and game != null and game.has_method("spawn_charge_spark"):
+				if randf() < 0.55:
+					game.spawn_charge_spark(position + Vector3(0, 1.1, 0), accent, charge_amount)
+		else:
+			var amt := charge_amount
+			_charging = false
+			charge_amount = 0.0
+			_charge_time = 0.0
+			if controlled:
+				_release_attack(opponent, amt)
+	_attack_held_prev = attack_held
+
+	hitstun = maxf(0.0, hitstun - delta)
+	if dodge_timer > 0.0:
+		dodge_timer -= delta
+		velocity.x = _dodge_dir.x * 11.5
+		velocity.z = _dodge_dir.z * 11.5
+		if not on_ground:
+			velocity.y = maxf(velocity.y, 1.5)
+	elif controlled and not shielding and not _charging:
 		if move_dir.length() > 0.08:
-			# Se encara hacia donde se mueve; al atacar, hacia el rival si está cerca.
 			facing_dir = facing_dir.slerp(move_dir.normalized(), minf(1.0, delta * 16.0)).normalized()
 			facing = 1 if facing_dir.x >= 0.0 else -1
 		var target_v := move_dir * MOVE_SPEED
 		var accel := 60.0 if on_ground else 26.0
+		if recovery_timer > 0.0:
+			accel = 12.0 # tras el Up-B se cae con poco control, como en Smash
 		velocity.x = move_toward(velocity.x, target_v.x, accel * delta)
 		velocity.z = move_toward(velocity.z, target_v.z, accel * delta)
-		if _buf_jump > 0.0 and jumps_left > 0:
+		if grab_pressed and _grab_cooldown <= 0.0 and on_ground:
+			_try_grab(opponent)
+		elif _buf_jump > 0.0 and drop_through and on_ground and position.y > 0.4:
+			# Bajar atravesando la plataforma elevada.
+			_buf_jump = 0.0
+			_drop_top = position.y
+			_drop_timer = 0.32
+			on_ground = false
+			velocity.y = -2.5
+			jumps_left = 1
+		elif _buf_jump > 0.0 and jumps_left > 0:
 			_buf_jump = 0.0
 			velocity.y = JUMP_VEL if on_ground else DOUBLE_JUMP_VEL
 			jumps_left -= 1
 			on_ground = false
 			_jump_stretch = 0.18
 			_squash = 0.0
-		if _buf_attack > 0.0 and attack_cooldown <= 0.0 and _pending == "":
+		if _buf_attack > 0.0 and attack_cooldown <= 0.0 and _pending == "" \
+				and grabbing == null:
 			_buf_attack = 0.0
-			_try_attack(opponent)
-		if _buf_special > 0.0 and special_cooldown <= 0.0 and _pending == "":
+			if on_ground:
+				_charging = true
+				_charge_time = 0.0
+				charge_amount = 0.0
+				_attack_anim = 0.2
+			else:
+				_try_aerial(opponent)
+		if _buf_special > 0.0 and special_cooldown <= 0.0 and _pending == "" \
+				and grabbing == null:
 			_buf_special = 0.0
-			_try_special(opponent)
-	elif hitstun > 0.0:
-		# Knockback con curva: salida explosiva, frenado progresivo
-		# (fricción proporcional a la velocidad, más en el suelo).
+			if final_ready:
+				_try_final(opponent)
+			elif not on_ground and (special_up or jumps_left <= 0) and not recovery_used:
+				_try_recovery(move_dir)
+			else:
+				_try_special(opponent)
+	elif shielding or _charging:
+		velocity.x = move_toward(velocity.x, 0.0, 70.0 * delta)
+		velocity.z = move_toward(velocity.z, 0.0, 70.0 * delta)
+	elif stunned and hitstun > 0.0:
 		var hs := Vector2(velocity.x, velocity.z).length()
 		var drag := (2.6 if on_ground else 1.15) + hs * 0.055
 		var f := exp(-drag * delta)
@@ -247,14 +436,35 @@ func step(delta: float, move_dir: Vector3, jump_pressed: bool,
 			velocity.z = 0.0
 
 	var fall_speed := velocity.y
+	var prev_radial := Vector2(position.x, position.z).length()
 	velocity.y = maxf(velocity.y - GRAVITY * delta, -MAX_FALL)
 	var prev_y := position.y
 	position += velocity * delta
 
-	# Aterrizaje en arena/plataformas circulares de un solo sentido (solo cayendo).
+	# Agarre de borde al llegar justo cayendo junto a la arena.
+	var radial := Vector2(position.x, position.z).length()
+	if not on_ground and not _ledge_used and hitstun <= 0.0 \
+			and velocity.y < 2.5 and position.y > -2.5 and position.y < 0.45 \
+			and radial > 9.35 and radial < 11.6 and prev_radial > 8.6:
+		_ledge_used = true
+		ledge_timer = 0.48
+		var edge_dir := Vector3(position.x, 0, position.z).normalized()
+		_ledge_point = edge_dir * 9.75
+		_ledge_point.y = 0.0
+		position = _ledge_point + Vector3(0, -1.15, 0)
+		velocity = Vector3.ZERO
+		facing_dir = -edge_dir
+		invuln = maxf(invuln, 0.6)
+		if game != null and game.has_method("spawn_dust"):
+			game.spawn_dust(_ledge_point, 0.8)
+		_animate(delta, Vector3.ZERO)
+		return
+
 	var landed := false
 	if velocity.y <= 0.0:
 		for p in platforms:
+			if _drop_timer > 0.0 and absf(p.top - _drop_top) < 0.05:
+				continue
 			var c: Vector2 = p.center
 			if Vector2(position.x, position.z).distance_to(c) <= p.radius + 0.25:
 				if prev_y >= p.top - 0.02 and position.y <= p.top:
@@ -263,7 +473,6 @@ func step(delta: float, move_dir: Vector3, jump_pressed: bool,
 					landed = true
 					break
 	if landed:
-		# Rebote al tocar suelo despedido con mucho %: bota una vez.
 		if hitstun > 0.0 and percent >= 70.0 and fall_speed < -9.0 and not _bounce_done:
 			_bounce_done = true
 			velocity.y = clampf(-fall_speed * 0.42, 4.0, 9.0)
@@ -276,6 +485,10 @@ func step(delta: float, move_dir: Vector3, jump_pressed: bool,
 		else:
 			on_ground = true
 			jumps_left = 2
+			recovery_used = false
+			recovery_timer = 0.0
+			_air_dodge_used = false
+			_ledge_used = false
 			_land_squash = clampf(-fall_speed * 0.014, 0.06, 0.24)
 	elif on_ground:
 		var supported := false
@@ -301,25 +514,145 @@ func step(delta: float, move_dir: Vector3, jump_pressed: bool,
 			_dust_timer = 0.16
 			if game != null and game.has_method("spawn_dust"):
 				game.spawn_dust(position - Vector3(velocity.x, 0, velocity.z).normalized() * 0.35, 0.55)
-	# Magullado: a % muy alto suda/humea al moverse.
 	if percent >= 105.0:
 		_bruise_timer -= delta
 		if _bruise_timer <= 0.0:
 			_bruise_timer = 0.22
 			if game != null and game.has_method("spawn_sweat"):
 				game.spawn_sweat(position + Vector3(0, 1.9, 0))
-	_animate(delta, move_dir if controlled else Vector3.ZERO)
+	if final_ready:
+		_aura_timer -= delta
+		if _aura_timer <= 0.0:
+			_aura_timer = 0.09
+			if game != null and game.has_method("spawn_charge_spark"):
+				game.spawn_charge_spark(position + Vector3(0, 1.2, 0),
+						Color(1.0, 0.85, 0.25), 0.9)
+	_animate(delta, move_dir if controlled and not shielding else Vector3.ZERO)
 
 
-func _try_attack(opponent: Node3D) -> void:
+func _try_attack(opponent: Node3D, damage := -1.0, knock := -1.0, reach := -1.0) -> void:
 	if attack_cooldown > 0.0:
 		return
-	# Anticipación + recuperación: total ~0,38 s, el golpe sale a los 0,08.
-	attack_cooldown = 0.38
-	_attack_anim = 0.34
+	attack_cooldown = 0.42 if damage > 12.0 else 0.38
+	_attack_anim = 0.38 if damage > 12.0 else 0.34
 	_windup = 0.08
 	_pending = "attack"
 	_pending_opp = opponent
+	_pending_damage = (8.0 if char_id == "papita" else 7.0) if damage < 0.0 else damage
+	_pending_knock = (1.08 if char_id == "papita" else 1.0) if knock < 0.0 else knock
+	_pending_reach = (2.25 if char_id == "papita" else 2.0) if reach < 0.0 else reach
+
+
+func _release_attack(opponent: Node3D, amt: float) -> void:
+	# Toque corto = golpe normal; mantener = smash cargado.
+	if amt <= 0.02:
+		_try_attack(opponent)
+	else:
+		var base_dmg := 8.0 if char_id == "papita" else 7.0
+		_try_attack(opponent, base_dmg + 15.0 * amt, 1.05 + 0.95 * amt,
+				2.15 + 0.55 * amt)
+		if game != null and game.has_method("spawn_charge_spark"):
+			game.spawn_charge_spark(position + facing_dir * 1.2 + Vector3(0, 1.1, 0),
+					Color(1.0, 0.9, 0.35), 1.0)
+
+
+func _try_aerial(opponent: Node3D) -> void:
+	# Aéreo diferenciado: patada giratoria con más empuje horizontal.
+	_try_attack(opponent, 9.0, 1.12, 2.15)
+	velocity.y = maxf(velocity.y, 1.0)
+
+
+func _start_dodge(move_dir: Vector3) -> void:
+	dodge_timer = 0.38
+	dodge_cooldown = 0.62
+	_dodge_dir = move_dir.normalized()
+	facing_dir = _dodge_dir
+	invuln = maxf(invuln, 0.32)
+	if not on_ground:
+		_air_dodge_used = true
+		velocity.y = maxf(velocity.y, 2.0)
+	if game != null and game.has_method("spawn_dust"):
+		game.spawn_dust(position, 0.9)
+
+
+func _break_shield() -> void:
+	shielding = false
+	shield_health = 0.0
+	shield_broken_timer = 2.2
+	_charging = false
+	charge_amount = 0.0
+	velocity = Vector3.ZERO
+	if game != null and game.has_method("spawn_hit_spark"):
+		game.spawn_hit_spark(position + Vector3(0, 1.3, 0), Color(0.6, 0.85, 1.0))
+	if game != null and game.has_method("show_banner_text"):
+		game.show_banner_text("¡ESCUDO ROTO!", 0.9)
+
+
+func _try_grab(opponent: Node3D) -> void:
+	_grab_cooldown = 0.75
+	_attack_anim = 0.3
+	if opponent == null or not is_instance_valid(opponent):
+		return
+	if opponent.invuln > 0.0 or opponent.respawn_timer > 0.0 or opponent.dead \
+			or opponent.dodge_timer > 0.0 or opponent.ledge_timer > 0.0:
+		return
+	var to_opp: Vector3 = opponent.position - position
+	var dy := to_opp.y
+	to_opp.y = 0.0
+	if to_opp.length() > 2.0 or absf(dy) > 1.6:
+		return
+	var dir3 := to_opp.normalized() if to_opp.length() > 0.05 else facing_dir
+	if to_opp.length() > 0.85 and dir3.dot(facing_dir) < 0.1:
+		return
+	facing_dir = dir3
+	grabbing = opponent
+	opponent.grabbed_by = self
+	grab_timer = clampf(0.75 + opponent.percent * 0.011, 0.75, 2.0)
+	opponent.grab_timer = grab_timer
+	opponent.shielding = false
+	opponent._charging = false
+	opponent.velocity = Vector3.ZERO
+	if game != null and game.has_method("spawn_dust"):
+		game.spawn_dust(opponent.position, 0.7)
+
+
+func _throw_grabbed(move_dir: Vector3) -> void:
+	if grabbing == null or not is_instance_valid(grabbing):
+		grabbing = null
+		return
+	var victim := grabbing
+	grabbing = null
+	victim.grabbed_by = null
+	var dir3 := move_dir.normalized() if move_dir.length() > 0.35 else facing_dir
+	facing_dir = dir3
+	_attack_anim = 0.36
+	attack_cooldown = maxf(attack_cooldown, 0.35)
+	victim.take_hit(8.0, dir3, 1.18, self)
+
+
+func _try_recovery(move_dir: Vector3) -> void:
+	# Up-B: tercer salto con impulso, una vez hasta tocar suelo/borde.
+	recovery_used = true
+	recovery_timer = 0.85
+	special_cooldown = 0.7
+	_special_anim = 0.5
+	var dir3 := move_dir.normalized() if move_dir.length() > 0.25 else facing_dir
+	facing_dir = dir3
+	velocity.x = dir3.x * 6.5
+	velocity.z = dir3.z * 6.5
+	velocity.y = 16.5
+	jumps_left = 0
+	invuln = maxf(invuln, 0.18)
+	if game != null and game.has_method("spawn_trail"):
+		game.spawn_trail(position + Vector3(0, 0.8, 0), accent, 0.7)
+
+
+func _try_final(opponent: Node3D) -> void:
+	final_ready = false
+	special_cooldown = 1.2
+	_special_anim = 0.7
+	if game != null and game.has_method("activate_final"):
+		game.activate_final(self, opponent)
 
 
 func _try_special(opponent: Node3D) -> void:
@@ -348,16 +681,15 @@ func _resolve_pending() -> void:
 		var dy := to_opp.y
 		to_opp.y = 0.0
 		var dist := to_opp.length()
-		var reach := 2.25 if char_id == "papita" else 2.0
+		var reach := _pending_reach
+		if game != null and game.has_method("on_attack_swing"):
+			game.on_attack_swing(self, _pending_damage, reach)
 		if dist < reach and absf(dy) < 1.8:
 			var dir3 := to_opp.normalized() if dist > 0.05 else facing_dir
 			if dist < 0.85 or dir3.dot(facing_dir) > 0.25:
 				facing_dir = dir3
 				facing = 1 if dir3.x >= 0.0 else -1
-				if char_id == "papita":
-					opponent.take_hit(8.0, dir3, 1.08, self)
-				else:
-					opponent.take_hit(7.0, dir3, 1.0, self)
+				opponent.take_hit(_pending_damage, dir3, _pending_knock, self)
 	elif kind == "special":
 		if game != null:
 			game.spawn_projectile(self, opponent)
@@ -380,8 +712,26 @@ func _resolve_pending() -> void:
 ## cuanto mayor sea el porcentaje acumulado. Devuelve true si impactó.
 func take_hit(damage: float, dir: Vector3, knock_scale: float,
 		attacker: Node3D = null) -> bool:
-	if invuln > 0.0 or respawn_timer > 0.0 or dead:
+	if invuln > 0.0 or respawn_timer > 0.0 or dead or dodge_timer > 0.0 \
+			or ledge_timer > 0.0:
 		return false
+	if shielding:
+		# El escudo bloquea: sin %, pero se desgasta y te empuja.
+		shield_health -= damage * 2.4 + knock_scale * 7.0
+		shield_stun = 0.20
+		var bd := dir
+		bd.y = 0.0
+		bd = bd.normalized() if bd.length() > 0.05 else Vector3.RIGHT
+		velocity.x = bd.x * (3.0 + knock_scale * 2.0)
+		velocity.z = bd.z * (3.0 + knock_scale * 2.0)
+		_flash = 0.10
+		if game != null and game.has_method("spawn_block_spark"):
+			game.spawn_block_spark(position + Vector3(0, 1.2, 0))
+		if game != null and game.has_method("on_block"):
+			game.on_block(attacker, self, damage, knock_scale)
+		if shield_health <= 0.0:
+			_break_shield()
+		return true
 	percent += damage
 	var kb := (5.0 + percent * 0.17) * knock_scale
 	var d := dir
@@ -393,6 +743,14 @@ func take_hit(damage: float, dir: Vector3, knock_scale: float,
 	hitstun = minf(0.22 + percent * 0.0045, 0.85)
 	_roll_timer = 0.0
 	_windup = 0.0
+	_charging = false
+	charge_amount = 0.0
+	shielding = false
+	recovery_used = false # recibir un golpe devuelve el Up-B, como en Smash
+	recovery_timer = 0.0
+	if grabbing != null and is_instance_valid(grabbing):
+		grabbing.grabbed_by = null
+	grabbing = null
 	_pending = "" # te cortan la anticipación
 	_bounce_done = false
 	_recoil = 0.28
@@ -543,8 +901,32 @@ func _animate(delta: float, move_dir: Vector3) -> void:
 	for m in _mats:
 		(m as ShaderMaterial).set_shader_parameter("bruise", bruise)
 		(m as ShaderMaterial).set_shader_parameter("flash", clampf(_flash * 3.0, 0.0, 1.0))
+	# Burbuja de escudo: encoge según se desgasta y parpadea al límite.
+	if _shield_bubble != null:
+		_shield_bubble.visible = shielding
+		if shielding:
+			var bs := lerpf(0.72, 1.12, clampf(shield_health / 100.0, 0.0, 1.0))
+			if shield_health < 28.0:
+				bs *= 0.94 + 0.06 * sin(Time.get_ticks_msec() * 0.03)
+			_shield_bubble.scale = Vector3.ONE * bs
+			_shield_bubble.position.y = 1.25
+	# Brillo de carga smash / aura dorada de Final Smash listo.
+	if _charge_glow != null:
+		_charge_glow.visible = _charging and charge_amount > 0.02
+		if _charge_glow.visible:
+			var cs := 0.8 + charge_amount * 0.9 + sin(Time.get_ticks_msec() * 0.04) * 0.06
+			_charge_glow.scale = Vector3.ONE * cs
+			body_root.position.x = randf_range(-1.0, 1.0) * 0.035 * charge_amount
+		else:
+			body_root.position.x = 0.0
+	if _final_aura != null:
+		_final_aura.visible = final_ready
+		if final_ready:
+			_final_aura.rotation.y += delta * 2.6
+			var fs2 := 1.0 + sin(Time.get_ticks_msec() * 0.012) * 0.08
+			_final_aura.scale = Vector3(fs2, 1.0, fs2)
 	if _stars != null:
-		_stars.visible = percent >= 80.0 and respawn_timer <= 0.0
+		_stars.visible = (percent >= 80.0 or shield_broken_timer > 0.0) and respawn_timer <= 0.0
 		if _stars.visible:
 			_stars.rotation.y += delta * 4.5
 			var stars_y := 3.78 if char_id == "papita" else 2.35
@@ -683,6 +1065,57 @@ func _build_model() -> void:
 		st.material_override = stm
 		st.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		_stars.add_child(st)
+
+	_build_smash_visuals()
+
+
+func _make_bubble(color: Color, radius: float) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var mesh := SphereMesh.new()
+	mesh.radius = radius
+	mesh.height = radius * 2.0
+	mesh.radial_segments = 24
+	mesh.rings = 16
+	mi.mesh = mesh
+	var m := StandardMaterial3D.new()
+	m.albedo_color = color
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.emission_enabled = true
+	m.emission = Color(color.r, color.g, color.b)
+	m.emission_energy_multiplier = 0.9
+	m.no_depth_test = false
+	mi.material_override = m
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.visible = false
+	add_child(mi)
+	return mi
+
+
+func _build_smash_visuals() -> void:
+	_shield_bubble = _make_bubble(Color(0.45, 0.75, 1.0, 0.34), 1.28)
+	_shield_bubble.position.y = 1.25
+	_charge_glow = _make_bubble(Color(1.0, 0.88, 0.3, 0.30), 1.05)
+	_charge_glow.position.y = 1.2
+	_final_aura = MeshInstance3D.new()
+	var torus := TorusMesh.new()
+	torus.inner_radius = 0.95
+	torus.outer_radius = 1.18
+	torus.rings = 36
+	torus.ring_segments = 8
+	_final_aura.mesh = torus
+	var m := StandardMaterial3D.new()
+	m.albedo_color = Color(1.0, 0.85, 0.25, 0.85)
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.emission_enabled = true
+	m.emission = Color(1.0, 0.78, 0.2)
+	m.emission_energy_multiplier = 2.0
+	_final_aura.material_override = m
+	_final_aura.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_final_aura.position.y = 0.16
+	_final_aura.visible = false
+	add_child(_final_aura)
 
 
 func _build_arms(parent: Node3D, sleeve: Color, glove: Color, y: float, spread: float) -> void:

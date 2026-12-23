@@ -54,6 +54,13 @@ func step(delta: float) -> bool:
 			return false
 
 	position += velocity * delta
+	if not has_hit and is_instance_valid(owner_fighter) and owner_fighter.game != null \
+			and owner_fighter.game.has_method("try_projectile_hit_item"):
+		if owner_fighter.game.try_projectile_hit_item(self, owner_fighter,
+				9.0 if kind == "boomerang" else 11.0):
+			has_hit = true
+			if kind == "faba":
+				return false
 	if kind == "boomerang":
 		_trail_timer -= delta
 		if _trail_timer <= 0.0 and is_instance_valid(owner_fighter) \

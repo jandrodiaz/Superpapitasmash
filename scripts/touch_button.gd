@@ -118,6 +118,27 @@ func _draw_icon(center: Vector2, r: float) -> void:
 				pts.append(center + Vector2(cos(a), sin(a)) * rad)
 			draw_colored_polygon(pts, Color(1.0, 0.9, 0.35, 0.98))
 			draw_circle(center, r * 0.16, white)
+		"shield":
+			# Escudo dibujado con formas: contorno y cruz interior.
+			var pts := PackedVector2Array([
+				center + Vector2(0, -r * 0.68),
+				center + Vector2(r * 0.55, -r * 0.45),
+				center + Vector2(r * 0.55, r * 0.05),
+				center + Vector2(0, r * 0.68),
+				center + Vector2(-r * 0.55, r * 0.05),
+				center + Vector2(-r * 0.55, -r * 0.45),
+			])
+			draw_colored_polygon(pts, Color(0.65, 0.88, 1.0, 0.98))
+			var inner := PackedVector2Array([
+				center + Vector2(0, -r * 0.48),
+				center + Vector2(r * 0.38, -r * 0.31),
+				center + Vector2(r * 0.38, r * 0.02),
+				center + Vector2(0, r * 0.48),
+				center + Vector2(-r * 0.38, r * 0.02),
+				center + Vector2(-r * 0.38, -r * 0.31),
+			])
+			draw_colored_polygon(inner, Color(0.12, 0.38, 0.85, 0.98))
+			draw_circle(center, r * 0.16, white)
 		_:
 			draw_circle(center, r * 0.4, white)
 

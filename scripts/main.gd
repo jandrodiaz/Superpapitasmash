@@ -40,9 +40,16 @@ var _ai_jump := false
 var _ai_attack := false
 var _ai_special := false
 var _ai_timer := 0.0
+var _ai_shield_held := false
+var _ai_shield_pressed := false
+var _ai_attack_held := false
+var _ai_grab := false
+var _ai_special_up := false
+var _ai_hold_attack := 0.0
+var _ai_shield_time := 0.0
 
 # Entrada táctil y detección de pulsaciones
-var _touch := {"jump": false, "attack": false, "special": false}
+var _touch := {"jump": false, "attack": false, "special": false, "shield": false}
 var _joy_value := Vector2.ZERO
 var joystick: Control
 var _hud_panels: Array = []
@@ -53,6 +60,14 @@ var _test_flags := {}
 var _prev_jump := false
 var _prev_attack := false
 var _prev_special := false
+var _prev_shield := false
+var _gameplay_test := false
+var _test_cpu_shield := false
+var items: Array = [] # bola Smash / manzana {node,kind,vel,health,landed}
+var _item_timer := 6.0
+var _item_kind_next := "smash_ball"
+var final_effects: Array = []
+var hazards: Array = []
 
 # HUD y menús
 var _hud_player: Label
@@ -111,6 +126,10 @@ func _ready() -> void:
 		_test_mode = true
 		_impact_test = true
 		start_match("banana")
+	if "--smash-gameplay-test" in OS.get_cmdline_user_args():
+		_test_mode = true
+		_gameplay_test = true
+		start_match("papita")
 
 
 # ------------------------------------------------------------ construcción --
@@ -433,6 +452,40 @@ func _build_stage() -> void:
 		_build_orange_tree(stage, pos + Vector3(0.4, 0.2, -0.3))
 
 
+	# Ambiente Smash: banderines de colores y público en gradas flotantes
+	# traseras/laterales (barato: cajas y esferas, sin tocar el frente).
+	var flag_colors := [Color(0.9, 0.2, 0.2), Color(1.0, 0.8, 0.2),
+			Color(0.2, 0.55, 0.95), Color(0.3, 0.8, 0.35), Color(0.75, 0.4, 0.95)]
+	for side in [-1.0, 1.0]:
+		var pole_x: float = side * 11.6
+		_add_box(stage, Vector3(0.16, 5.6, 0.16), Vector3(pole_x, 2.2, -7.5),
+				Color(0.45, 0.3, 0.17))
+		for i in 9:
+			var t := float(i) / 8.0
+			var fx := lerpf(pole_x, side * 2.0, t)
+			var fy := 4.9 - sin(t * PI) * 0.85
+			_add_box(stage, Vector3(0.62, 0.78, 0.05),
+					Vector3(fx, fy, -7.5), flag_colors[i % flag_colors.size()],
+					Vector3(0, 0, side * 0.18))
+	for stand in [Vector3(-15.5, 1.2, -9.0), Vector3(15.5, 1.2, -9.0),
+			Vector3(0, 2.0, -17.5)]:
+		_add_box(stage, Vector3(7.5, 0.5, 2.6), stand, Color(0.35, 0.42, 0.72))
+		_add_box(stage, Vector3(7.5, 0.5, 2.2), stand + Vector3(0, 0.85, -0.5),
+				Color(0.28, 0.36, 0.66))
+		var crowd_rng := RandomNumberGenerator.new()
+		crowd_rng.seed = int(stand.x * 10.0 + 500.0)
+		for row in 2:
+			for i in 11:
+				var cx: float = stand.x - 3.2 + float(i) * 0.64
+				var cy: float = stand.y + 0.62 + float(row) * 0.85
+				var cz: float = stand.z + 0.45 - float(row) * 0.5
+				_add_sphere(stage, 0.27, Vector3(cx, cy, cz),
+						flag_colors[crowd_rng.randi() % flag_colors.size()],
+						Vector3(1, 1.15, 0.9))
+				_add_sphere(stage, 0.17, Vector3(cx, cy + 0.42, cz),
+						Color(0.96, 0.8, 0.62))
+
+
 func _build_orange_tree(parent: Node3D, base: Vector3) -> void:
 	var trunk := MeshInstance3D.new()
 	var tm := CylinderMesh.new()
@@ -469,6 +522,15 @@ func _create_fighters(p_player_char: String) -> void:
 	for p in projectiles:
 		p.queue_free()
 	projectiles.clear()
+	for it in items:
+		it.node.queue_free()
+	items.clear()
+	for hz in hazards:
+		hz.node.queue_free()
+	hazards.clear()
+	final_effects.clear()
+	_item_timer = 6.0
+	_item_kind_next = "smash_ball"
 
 	player_char = p_player_char
 	var others := ["banana", "faba", "papita"]
@@ -555,10 +617,10 @@ func _build_hud() -> void:
 	cam_btn.modulate = Color(1, 1, 1, 0.85)
 	cam_btn.pressed.connect(reset_camera)
 	layer.add_child(cam_btn)
-	var hint := _label("Arrastra: girar cámara · C: vista", 20, Color(1, 1, 1, 0.85))
+	var hint := _label("Arrastra: cámara · C: vista", 20, Color(1, 1, 1, 0.85))
 	hint.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	hint.position = Vector2(-472, 82)
-	hint.size = Vector2(454, 30)
+	hint.position = Vector2(-332, 82)
+	hint.size = Vector2(314, 30)
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(hint)
@@ -571,7 +633,7 @@ func _layout_hud() -> void:
 	if _hud_panels.size() < 2 or _hud_player == null:
 		return
 	var vp := get_viewport().get_visible_rect().size
-	var pw := clampf(vp.x * 0.21, 185.0, 300.0)
+	var pw := clampf(vp.x * 0.27, 240.0, 350.0)
 	var ph := clampf(vp.y * 0.145, 72.0, 104.0)
 	var bottom := clampf(vp.y * 0.02, 8.0, 16.0)
 	var cx := vp.x * 0.5
@@ -579,7 +641,7 @@ func _layout_hud() -> void:
 	(_hud_panels[0] as Control).size = Vector2(pw, ph)
 	(_hud_panels[1] as Control).position = Vector2(cx + 8.0, bottom)
 	(_hud_panels[1] as Control).size = Vector2(pw, ph)
-	var fs := int(clampf(ph * 0.34, 26.0, 38.0))
+	var fs := int(clampf(ph * 0.32, 24.0, 32.0))
 	_hud_player.add_theme_font_size_override("font_size", fs)
 	_hud_cpu.add_theme_font_size_override("font_size", fs)
 	_hud_player.position = Vector2(cx - pw + 8.0, bottom + 6.0)
@@ -591,11 +653,13 @@ func _layout_hud() -> void:
 func _update_hud() -> void:
 	if player == null or cpu == null:
 		return
-	_hud_player.text = "%s\n%d%%   %s" % [player.display_name, int(player.percent),
+	_hud_player.text = "%s%s\n%d%%   %s" % [player.display_name,
+			"  FINAL!" if player.final_ready else "", int(player.percent),
 			"Vidas x%d" % maxi(player.lives, 0)]
 	_hud_player.add_theme_color_override("font_color",
 			Color.WHITE.lerp(Color(1, 0.25, 0.2), clampf(player.percent / 130.0, 0.0, 1.0)))
-	_hud_cpu.text = "%s\n%d%%   %s" % [cpu.display_name, int(cpu.percent),
+	_hud_cpu.text = "%s%s\n%d%%   %s" % [cpu.display_name,
+			"  FINAL!" if cpu.final_ready else "", int(cpu.percent),
 			"Vidas x%d" % maxi(cpu.lives, 0)]
 	_hud_cpu.add_theme_color_override("font_color",
 			Color.WHITE.lerp(Color(1, 0.25, 0.2), clampf(cpu.percent / 130.0, 0.0, 1.0)))
@@ -674,9 +738,9 @@ func _build_menus() -> void:
 		btn.pressed.connect(func() -> void: start_match(cid))
 		_menu_layer.add_child(btn)
 
-	var help := _label("Joystick 360 o WASD/flechas para moverte en 3D · Saltar: Espacio (doble salto) · " +
-			"Golpe: J · Especial: K\nEcha al rival de la arena por cualquier borde: cuanto más % tenga, " +
-			"más lejos saldrá despedido. 3 vidas.", 24, Color(0.92, 0.96, 1.0))
+	var help := _label("Joystick 360 o WASD · Espacio salto · J golpe (mantén: smash cargado) · K especial " +
+			"(en el aire hacia arriba: recuperación) · L escudo (escudo+dirección: esquiva, escudo+golpe: agarre)\n" +
+			"Rompe la bola Smash para el Final Smash y come manzanas para bajar tu %. 3 vidas.", 23, Color(0.92, 0.96, 1.0))
 	help.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	help.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
 	help.position = Vector2(-560, -108)
@@ -724,6 +788,7 @@ func _build_touch_controls() -> void:
 		["special", "ESPECIAL", Color(0.55, 0.2, 0.75, 0.55)],
 		["attack", "GOLPE", Color(0.85, 0.3, 0.12, 0.55)],
 		["jump", "SALTO", Color(0.1, 0.62, 0.3, 0.55)],
+		["shield", "ESCUDO", Color(0.12, 0.38, 0.85, 0.55)],
 	]
 	for d in defs:
 		var b: Control = TouchButtonScript.new()
@@ -748,9 +813,10 @@ func _layout_touch_controls() -> void:
 	joystick.position = Vector2(margin, h - margin - joy_d)
 	joystick.size = Vector2(joy_d, joy_d)
 	joystick.queue_redraw()
-	var jump_d := clampf(h * 0.30, 140.0, 220.0)
-	var attack_d := clampf(h * 0.27, 128.0, 200.0)
-	var special_d := clampf(h * 0.25, 118.0, 186.0)
+	var jump_d := clampf(h * 0.27, 104.0, 196.0)
+	var attack_d := clampf(h * 0.25, 98.0, 182.0)
+	var special_d := clampf(h * 0.23, 90.0, 168.0)
+	var shield_d := clampf(h * 0.23, 90.0, 168.0)
 	var gap := clampf(h * 0.03, 12.0, 26.0)
 	var jump_b: Control = touch_buttons["jump"]
 	jump_b.size = Vector2(jump_d, jump_d)
@@ -761,8 +827,12 @@ func _layout_touch_controls() -> void:
 			h - margin - attack_d)
 	var special_b: Control = touch_buttons["special"]
 	special_b.size = Vector2(special_d, special_d)
-	special_b.position = Vector2(vp.x - margin - jump_d - gap * 0.4 - special_d,
-			h - margin - jump_d - gap - special_d)
+	special_b.position = Vector2(vp.x - margin - jump_d - gap - attack_d + (attack_d - special_d) * 0.5,
+			h - margin - attack_d - gap - special_d)
+	var shield_b: Control = touch_buttons["shield"]
+	shield_b.size = Vector2(shield_d, shield_d)
+	shield_b.position = Vector2(vp.x - margin - jump_d + (jump_d - shield_d) * 0.5,
+			h - margin - jump_d - gap - shield_d)
 
 
 func reset_camera() -> void:
@@ -854,13 +924,28 @@ func _physics_process(delta: float) -> void:
 		_time_factor = lerpf(_time_factor, 1.0, minf(1.0, delta * 6.0))
 	var fdelta := delta * _time_factor
 	var input := _read_player_input()
-	player.step(fdelta, input.move, input.jump, input.attack, input.special, cpu)
-	_update_ai(fdelta)
-	cpu.step(fdelta, _ai_move, _ai_jump, _ai_attack, _ai_special, player)
+	player.step(fdelta, input.move, input.jump, input.attack, input.special, cpu,
+			input.extra)
+	if _gameplay_test:
+		cpu.step(fdelta, Vector3.ZERO, false, false, false, player,
+				{"shield_held": _test_cpu_shield, "shield_pressed": false,
+				"attack_held": false, "grab_pressed": false,
+				"special_up": false, "drop_through": false})
+	else:
+		_update_ai(fdelta)
+		cpu.step(fdelta, _ai_move, _ai_jump, _ai_attack, _ai_special, player,
+				{"shield_held": _ai_shield_held, "shield_pressed": _ai_shield_pressed,
+				"attack_held": _ai_attack_held, "grab_pressed": _ai_grab,
+				"special_up": _ai_special_up, "drop_through": false})
 	_separate_fighters()
+	_update_items(fdelta)
+	_update_finals(fdelta)
 	_ai_jump = false
 	_ai_attack = false
 	_ai_special = false
+	_ai_shield_pressed = false
+	_ai_grab = false
+	_ai_special_up = false
 
 	for p in projectiles.duplicate():
 		if not p.step(fdelta):
@@ -919,49 +1004,187 @@ func _physics_process(delta: float) -> void:
 				print("SMASH_SHOT_SAVED ", out, " ", img.get_size())
 				get_tree().quit()
 		else:
-			if _screenshot_time > 0.05 and _screenshot_time <= 1.18:
-				# Pose fija para la captura: Papita de cara a la cámara.
-				player.position = Vector3(-1.5, 0, -0.4)
-				cpu.position = Vector3(1.9, 0, -1.3)
-				cpu.hitstun = 0.5
-				player.velocity = Vector3.ZERO
-				cpu.velocity = Vector3.ZERO
-				player.facing_dir = Vector3(0.25, 0, 1).normalized()
-				cpu.facing_dir = Vector3(-0.4, 0, 0.8).normalized()
-				cpu.percent = 128.0 # magullado, con estrellas
-			if _screenshot_time > 0.2:
-				joystick.set_forced(Vector2(0.72, -0.55))
-				_joy_value = Vector2.ZERO # solo pose visual, que no mueva a Papita
-				(touch_buttons["jump"] as Control).set_forced(true)
-				cam_yaw = -0.18
-				cam_pitch = 0.36
-				cam_zoom = 0.8
-			if _screenshot_time > 1.18 and not _test_flags.has("shot_roll"):
-				_test_flags["shot_roll"] = true
-				player.position = Vector3(-3.4, 0, 0.6)
-				cpu.position = Vector3(1.6, 0, -0.9)
-				cpu.percent = 128.0
-				player.facing_dir = Vector3(1, 0, -0.25).normalized()
-				player.special_cooldown = 0.0
-				player._try_special(cpu) # rodada patata con trail hacia el rival
-				spawn_hit_spark(cpu.position + Vector3(0, 1.2, 0), cpu.accent)
-			if _screenshot_time > 1.52:
+			# Pose de gameplay Smash: Papita cargando smash con Final listo,
+			# rival tras su burbuja de escudo, bola Smash flotando y los
+			# cuatro botones grandes (ESCUDO incluido).
+			player.position = Vector3(-2.6, 0, 0.8)
+			cpu.position = Vector3(1.7, 0, -0.7)
+			player.velocity = Vector3.ZERO
+			cpu.velocity = Vector3.ZERO
+			player.facing_dir = Vector3(0.85, 0, 0.35).normalized()
+			cpu.facing_dir = Vector3(-0.85, 0, 0.35).normalized()
+			player.percent = 42.0
+			cpu.percent = 96.0
+			player.final_ready = true
+			player._charging = true
+			player.charge_amount = 0.85
+			cpu.shielding = true
+			cpu.shield_health = 72.0
+			_ai_timer = 99.0
+			_ai_move = Vector3.ZERO
+			_ai_shield_held = true
+			_ai_shield_time = 99.0
+			_touch["attack"] = true # mantiene la carga smash de la pose
+			if not _test_flags.has("shot_ball"):
+				_test_flags["shot_ball"] = true
+				_spawn_item("smash_ball")
+				items[0].node.position = Vector3(-5.9, 5.4, 2.6)
+				_banner.text = ""
+			else:
+				items[0].node.position = Vector3(-5.9, 5.4 + sin(_screenshot_time * 3.0) * 0.15, 2.6)
+			joystick.set_forced(Vector2(0.72, -0.55))
+			_joy_value = Vector2.ZERO
+			(touch_buttons["shield"] as Control).set_forced(true)
+			cam_yaw = -0.14
+			cam_pitch = 0.34
+			cam_zoom = 0.82
+			if _screenshot_time > 1.1:
 				_screenshot_mode = false
 				await RenderingServer.frame_post_draw
 				var img := get_viewport().get_texture().get_image()
 				var out := OS.get_environment("SMASH_SHOT")
 				if out == "":
-					out = OS.get_environment("HOME") + "/workspace/smash-superpapita.png"
+					out = OS.get_environment("HOME") + "/workspace/smash-gameplay.png"
 				img.save_png(out)
 				print("SMASH_SHOT_SAVED ", out, " ", img.get_size())
 				get_tree().quit()
 	if _test_mode:
-		if _impact_test:
+		if _gameplay_test:
+			_run_gameplay_test(delta)
+		elif _impact_test:
 			_run_impact_test(delta)
 		elif _papita_test:
 			_run_papita_test(delta)
 		else:
 			_run_test(delta)
+
+
+func _run_gameplay_test(delta: float) -> void:
+	# Mecánicas Smash: escudo bloquea, smash cargado, recuperación Up-B,
+	# agarre/lanzamiento y bola Smash -> Final Smash. Simulado, determinista.
+	_test_time += delta
+	var t := _test_time
+	if t < 0.08 and not _test_flags.has("shield_placed"):
+		_test_flags["shield_placed"] = true
+		player.position = Vector3(-1.2, 0, 0)
+		player.facing_dir = Vector3.RIGHT
+		player.velocity = Vector3.ZERO
+		cpu.position = Vector3(0.3, 0, 0)
+		cpu.percent = 0.0
+		cpu.shield_health = 100.0
+		_test_cpu_shield = true
+		_touch["attack"] = true
+	elif t < 0.45:
+		_touch["attack"] = false
+		cpu.position = Vector3(0.3, 0, 0)
+		cpu.velocity = Vector3.ZERO
+	elif t < 0.55 and not _test_flags.has("shield"):
+		_test_flags["shield"] = cpu.percent == 0.0 and cpu.shield_health < 100.0
+		_test_cpu_shield = false
+		# Smash cargado: mantener GOLPE ~1 s y soltar.
+		player.position = Vector3(-1.2, 0, 0)
+		player.facing_dir = Vector3.RIGHT
+		player.velocity = Vector3.ZERO
+		player.attack_cooldown = 0.0
+		cpu.position = Vector3(0.5, 0, 0)
+		cpu.percent = 0.0
+		cpu.velocity = Vector3.ZERO
+		cpu.hitstun = 0.0
+		_touch["attack"] = true
+	elif t < 1.55:
+		cpu.position = Vector3(0.5, 0, 0)
+		cpu.velocity = Vector3.ZERO
+	elif t < 1.65:
+		_touch["attack"] = false # suelta: smash a carga casi completa
+	elif t < 2.0 and not _test_flags.has("charge"):
+		_test_flags["charge"] = cpu.percent > 16.0
+		_test_flags["charge_percent"] = cpu.percent
+		# Recuperación Up-B fuera de la arena, sin saltos.
+		player.position = Vector3(12.5, 0.5, 0)
+		player.velocity = Vector3(2, -6, 0)
+		player.on_ground = false
+		player.jumps_left = 0
+		player.recovery_used = false
+		player.hitstun = 0.0
+		player.special_cooldown = 0.0
+		_joy_value = Vector2(0, -1)
+		_touch["special"] = true
+	elif t < 2.2:
+		_touch["special"] = false
+		_joy_value = Vector2.ZERO
+		if player.recovery_used and player.velocity.y > 6.0:
+			_test_flags["recovery"] = true
+	elif t < 2.45 and not _test_flags.has("grab_placed"):
+		_test_flags["grab_placed"] = true
+		player.position = Vector3(-1.0, 0, 0)
+		player.velocity = Vector3.ZERO
+		player.facing_dir = Vector3.RIGHT
+		player.on_ground = true
+		player.hitstun = 0.0
+		cpu.position = Vector3(0.3, 0, 0)
+		cpu.velocity = Vector3.ZERO
+		cpu.percent = 30.0
+		cpu.hitstun = 0.0
+		cpu.invuln = 0.0
+		_touch["shield"] = true
+		_touch["attack"] = true # escudo+golpe = agarre
+	elif t < 2.65:
+		_touch["shield"] = false
+		_touch["attack"] = false
+		if player.grabbing == cpu:
+			_test_flags["grab"] = true
+	elif t < 2.8 and not _test_flags.has("throw"):
+		_joy_value = Vector2(1, 0)
+		_touch["attack"] = true # lanza en la dirección del joystick
+	elif t < 3.1:
+		_touch["attack"] = false
+		_joy_value = Vector2.ZERO
+		if cpu.percent > 30.0 and player.grabbing == null:
+			_test_flags["throw"] = true
+	elif t < 3.35 and not _test_flags.has("ball_placed"):
+		_test_flags["ball_placed"] = true
+		player.position = Vector3(-1.5, 0, 0)
+		player.velocity = Vector3.ZERO
+		player.facing_dir = Vector3.RIGHT
+		player.attack_cooldown = 0.0
+		player.final_ready = false
+		cpu.position = Vector3(3.5, 0, 0)
+		cpu.velocity = Vector3.ZERO
+		cpu.percent = 20.0
+		cpu.hitstun = 0.0
+		_spawn_item("smash_ball")
+		items[items.size() - 1].health = 5.0
+		items[items.size() - 1].node.position = Vector3(0.1, 1.3, 0)
+		_touch["attack"] = true
+	elif t < 3.7:
+		_touch["attack"] = false
+		if items.size() > 0:
+			items[0].node.position = Vector3(0.1, 1.3, 0)
+		if player.final_ready:
+			_test_flags["final_ready"] = true
+	elif t < 3.9 and not _test_flags.has("final_used"):
+		_test_flags["final_used"] = true
+		player.special_cooldown = 0.0
+		_touch["special"] = true
+	elif t < 4.1:
+		_touch["special"] = false
+		if final_effects.size() > 0 or hazards.size() > 0:
+			_test_flags["final_active"] = true
+	elif t > 6.2 and not _test_flags.has("done"):
+		_test_flags["done"] = true
+		_test_flags["final_hit"] = cpu.percent > 20.0
+		print("SMASH_GAMEPLAY_TEST shield=", _test_flags.get("shield"),
+				" charge=", _test_flags.get("charge"),
+				" charge_percent=", _test_flags.get("charge_percent"),
+				" recovery=", _test_flags.get("recovery"),
+				" grab=", _test_flags.get("grab"),
+				" throw=", _test_flags.get("throw"),
+				" final_ready=", _test_flags.get("final_ready"),
+				" final_active=", _test_flags.get("final_active"),
+				" final_hit=", _test_flags.get("final_hit"),
+				" cpu_percent=", cpu.percent)
+		get_tree().quit()
+
 
 
 func _run_impact_test(delta: float) -> void:
@@ -1034,9 +1257,16 @@ func _run_test(delta: float) -> void:
 		# Mantén al rival delante hasta que el golpe conecte (test determinista).
 		cpu.position = player.position + player.facing_dir * 1.4
 		cpu.velocity = Vector3.ZERO
-	elif t < 1.1:
-		_touch["attack"] = false
-	elif t < 1.3 and not _test_flags.has("hit"):
+		cpu.shielding = false
+		_ai_shield_held = false
+		_ai_shield_time = 0.0
+	elif t < 1.25:
+		_touch["attack"] = false # toque corto: golpe normal al soltar
+		cpu.position = player.position + player.facing_dir * 1.4
+		cpu.velocity = Vector3.ZERO
+		cpu.shielding = false
+		_ai_shield_held = false
+	elif t < 1.45 and not _test_flags.has("hit"):
 		_test_flags["hit"] = cpu.percent > 0.0
 		# KO: rival con mucho % golpeado hacia fuera y fuera de la arena.
 		cpu.percent = 150.0
@@ -1082,9 +1312,21 @@ func _run_papita_test(delta: float) -> void:
 		cpu.invuln = 0.0
 		cpu.hitstun = 0.0
 		_test_flags["roll_start_x"] = player.position.x
+		_ai_timer = 99.0
+		_ai_move = Vector3.ZERO
+		_ai_shield_held = false
 		_touch["special"] = true
 	elif t < 0.75:
 		_touch["special"] = false
+	elif t < 2.2:
+		_ai_shield_held = false # que la IA no bloquee/esquive la rodada del test
+		_ai_shield_time = 0.0
+		_ai_timer = 99.0
+		_ai_move = Vector3.ZERO
+		cpu.shielding = false
+		if player.position.x < -1.2:
+			cpu.position = Vector3(0.5, 0, 0)
+			cpu.velocity = Vector3.ZERO
 	elif t > 2.2 and not _test_flags.has("done"):
 		_test_flags["done"] = true
 		_test_flags["rolled"] = player.position.x > float(_test_flags.get("roll_start_x", -4.0)) + 3.0
@@ -1125,25 +1367,51 @@ func _read_player_input() -> Dictionary:
 	var move: Vector3 = basis.right * screen.x + basis.fwd * (-screen.y)
 	if move.length() > 1.0:
 		move = move.normalized()
-	var jump_now: bool = Input.is_key_pressed(KEY_SPACE) or Input.is_key_pressed(KEY_SHIFT) \
-			or _touch.jump or Input.is_joy_button_pressed(0, JOY_BUTTON_A)
+	var jump_now: bool = Input.is_key_pressed(KEY_SPACE) or _touch.jump \
+			or Input.is_joy_button_pressed(0, JOY_BUTTON_A)
 	var attack_now: bool = Input.is_key_pressed(KEY_J) or Input.is_key_pressed(KEY_Z) \
 			or _touch.attack or Input.is_joy_button_pressed(0, JOY_BUTTON_X)
 	var special_now: bool = Input.is_key_pressed(KEY_K) or Input.is_key_pressed(KEY_X) \
 			or _touch.special or Input.is_joy_button_pressed(0, JOY_BUTTON_B)
+	var shield_now: bool = Input.is_key_pressed(KEY_L) or Input.is_key_pressed(KEY_SHIFT) \
+			or _touch.shield or Input.is_joy_button_pressed(0, JOY_BUTTON_LEFT_SHOULDER) \
+			or Input.is_joy_button_pressed(0, JOY_BUTTON_RIGHT_SHOULDER)
+	var grab_now: bool = Input.is_key_pressed(KEY_U) \
+			or Input.is_joy_button_pressed(0, JOY_BUTTON_Y) \
+			or (shield_now and attack_now and not _prev_attack)
+	var attack_pressed := attack_now and not _prev_attack
 	var result := {
 		"move": move,
 		"jump": jump_now and not _prev_jump,
-		"attack": attack_now and not _prev_attack,
+		"attack": attack_pressed and not grab_now,
 		"special": special_now and not _prev_special,
+		"extra": {
+			"shield_held": shield_now,
+			"shield_pressed": shield_now and not _prev_shield,
+			"attack_held": attack_now and not shield_now,
+			"grab_pressed": grab_now,
+			"special_up": screen.y < -0.42,
+			"drop_through": screen.y > 0.62,
+		},
 	}
 	_prev_jump = jump_now
 	_prev_attack = attack_now
 	_prev_special = special_now
+	_prev_shield = shield_now
 	return result
 
-
 func _update_ai(delta: float) -> void:
+	# Temporizadores de mantener botones (carga smash / escudo).
+	if _ai_hold_attack > 0.0:
+		_ai_hold_attack -= delta
+		_ai_attack_held = _ai_hold_attack > 0.0
+	else:
+		_ai_attack_held = false
+	if _ai_shield_time > 0.0:
+		_ai_shield_time -= delta
+		_ai_shield_held = _ai_shield_time > 0.0
+	else:
+		_ai_shield_held = false
 	_ai_timer -= delta
 	if _ai_timer > 0.0 or cpu.respawn_timer > 0.0:
 		return
@@ -1155,26 +1423,68 @@ func _update_ai(delta: float) -> void:
 	var radial := Vector2(cpu.position.x, cpu.position.z).length()
 	var offstage := radial > ARENA_RADIUS + 0.4 or cpu.position.y < -1.5
 
+	if cpu.final_ready and dist < 8.5 and cpu.on_ground:
+		_ai_special = true
+		return
 	if offstage:
-		# Volver a la arena como sea: hacia el centro y saltos.
 		var to_center := Vector3(-cpu.position.x, 0, -cpu.position.z)
 		_ai_move = to_center.normalized() if to_center.length() > 0.1 else Vector3.ZERO
-		if cpu.velocity.y < 1.0 and cpu.jumps_left > 0:
+		if cpu.velocity.y < 0.5 and cpu.jumps_left > 0:
 			_ai_jump = true
+		elif cpu.velocity.y < -1.0 and cpu.jumps_left <= 0 and not cpu.recovery_used:
+			_ai_special = true
+			_ai_special_up = true
 		return
+
+	# Defensa: escudo si el jugador ataca/carga cerca, esquiva a veces.
+	var player_threat: bool = dist < 3.0 and (player._windup > 0.0 \
+			or player._charging or player._roll_timer > 0.0)
+	if player_threat and cpu.on_ground and randf() < 0.72:
+		if randf() < 0.3:
+			_ai_move = Vector3(-to_player.z, 0, to_player.x).normalized() \
+					* (1.0 if randf() < 0.5 else -1.0)
+			_ai_shield_pressed = true
+			_ai_shield_held = true
+			_ai_shield_time = 0.12
+		else:
+			_ai_shield_held = true
+			_ai_shield_time = randf_range(0.35, 0.8)
+			_ai_move = Vector3.ZERO
+		return
+	# Objetos: a por la bola Smash o la manzana si le pilla cerca.
+	for it in items:
+		var to_item: Vector3 = it.node.position - cpu.position
+		to_item.y = 0.0
+		if to_item.length() < 6.5 and (it.kind == "smash_ball" or cpu.percent > 45.0):
+			_ai_move = to_item.normalized()
+			if it.kind == "smash_ball" and to_item.length() < 2.1 and randf() < 0.85:
+				_ai_attack = true
+				_ai_attack_held = true
+				_ai_hold_attack = 0.08
+			return
 
 	if dist > 1.55:
 		_ai_move = to_player.normalized()
-		# No se suicide persiguiendo hasta el borde si el jugador está fuera.
 		if radial > ARENA_RADIUS - 1.2 and Vector2(player.position.x, player.position.z).length() > ARENA_RADIUS:
 			_ai_move = Vector3(-cpu.position.x, 0, -cpu.position.z).normalized()
+		# Smash cargado ocasional esperando al rival, más a % alto.
+		if dist < 4.2 and cpu.on_ground and randf() < (0.16 if player.percent > 70.0 else 0.05):
+			_ai_attack = true
+			_ai_attack_held = true
+			_ai_hold_attack = randf_range(0.45, 0.95)
+			_ai_move = Vector3.ZERO
 	else:
 		_ai_move = Vector3.ZERO
 		if dist > 0.05:
 			cpu.facing_dir = to_player.normalized()
 			cpu.facing = 1 if cpu.facing_dir.x >= 0.0 else -1
-		if randf() < 0.75:
+		var roll := randf()
+		if player.shielding and roll < 0.55:
+			_ai_grab = true # el agarre atraviesa el escudo
+		elif roll < 0.68:
 			_ai_attack = true
+			_ai_attack_held = true
+			_ai_hold_attack = 0.08
 	if dy > 1.8 and dist < 3.4 and cpu.on_ground and randf() < 0.8:
 		_ai_jump = true
 	elif not cpu.on_ground and dy > 2.6 and cpu.jumps_left > 0 and randf() < 0.5:
@@ -1183,7 +1493,6 @@ func _update_ai(delta: float) -> void:
 		_ai_special = true
 	if randf() < 0.04:
 		_ai_jump = true
-
 
 func _check_blast_zones(f: Node3D) -> void:
 	if state != "fight" or f.respawn_timer > 0.0 or f.dead:
@@ -1277,6 +1586,254 @@ func _separate_fighters() -> void:
 		if closing < 0.0:
 			f.velocity.x -= axis.x * closing * dir_sign
 			f.velocity.z -= axis.z * closing * dir_sign
+
+
+# ------------------------------------------------------- objetos y Final --
+
+func show_banner_text(text: String, seconds := 1.2) -> void:
+	_show_banner(text, seconds)
+
+
+func spawn_charge_spark(pos: Vector3, color: Color, amount: float) -> void:
+	_burst(pos, color, int(4.0 + amount * 8.0), 3.2, 0.9, 2.0)
+
+
+func spawn_block_spark(pos: Vector3) -> void:
+	_burst(pos, Color(0.65, 0.88, 1.0), 18, 5.5, 1.1)
+	_burst(pos, Color.WHITE, 8, 3.5, 0.8)
+
+
+func on_block(attacker: Node3D, defender: Node3D, damage: float, knock_scale: float) -> void:
+	# Bloquear también da un mini hitstop, más corto que conectar.
+	var hs := clampf(0.025 + damage * 0.002, 0.03, 0.07)
+	defender.hitstop = maxf(defender.hitstop, hs)
+	if attacker != null and is_instance_valid(attacker):
+		attacker.hitstop = maxf(attacker.hitstop, hs)
+
+
+func _spawn_item(kind: String) -> void:
+	var node := Node3D.new()
+	var a := randf_range(0.0, TAU)
+	var rr := randf_range(1.5, 6.5)
+	node.position = Vector3(cos(a) * rr, 7.5, sin(a) * rr)
+	add_child(node)
+	if kind == "smash_ball":
+		var ball := _add_sphere(node, 0.62, Vector3.ZERO, Color(0.25, 0.75, 1.0))
+		var m := StandardMaterial3D.new()
+		m.albedo_color = Color(0.3, 0.8, 1.0, 0.92)
+		m.emission_enabled = true
+		m.emission = Color(0.25, 0.7, 1.0)
+		m.emission_energy_multiplier = 1.7
+		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		ball.material_override = m
+		# Cruz negra clásica de la bola Smash, dibujada con cajas.
+		_add_box(node, Vector3(0.2, 1.3, 0.2), Vector3.ZERO, Color(0.05, 0.05, 0.1))
+		_add_box(node, Vector3(1.3, 0.2, 0.2), Vector3.ZERO, Color(0.05, 0.05, 0.1))
+		_add_box(node, Vector3(0.2, 0.2, 1.3), Vector3.ZERO, Color(0.05, 0.05, 0.1))
+	else:
+		_add_sphere(node, 0.42, Vector3.ZERO, Color(0.9, 0.16, 0.14), Vector3(1, 0.92, 1))
+		_add_box(node, Vector3(0.09, 0.34, 0.09), Vector3(0, 0.48, 0), Color(0.4, 0.25, 0.12),
+				Vector3(0, 0, 0.25))
+		_add_sphere(node, 0.2, Vector3(0.22, 0.58, 0), Color(0.3, 0.75, 0.3),
+				Vector3(1.3, 0.45, 0.7))
+	items.append({"node": node, "kind": kind, "vel": Vector3(0, -1.2, 0),
+			"health": 18.0, "landed": false, "bob": randf_range(0.0, TAU)})
+	_show_banner("¡Bola Smash!" if kind == "smash_ball" else "¡Manzana!", 1.0)
+
+
+func _update_items(delta: float) -> void:
+	if state == "fight" and not _test_mode:
+		_item_timer -= delta
+		if _item_timer <= 0.0 and items.size() < 2:
+			_spawn_item(_item_kind_next)
+			_item_kind_next = "apple" if _item_kind_next == "smash_ball" else "smash_ball"
+			_item_timer = randf_range(11.0, 16.0)
+	for it in items.duplicate():
+		var node: Node3D = it.node
+		it.bob += delta * 2.4
+		if it.kind == "smash_ball":
+			# Flota y deriva despacio sobre la arena, como en Smash.
+			if node.position.y > 2.6:
+				node.position.y -= delta * 1.6
+			node.position.y += sin(it.bob) * delta * 0.55
+			node.position.x += sin(it.bob * 0.37) * delta * 0.8
+			node.position.z += cos(it.bob * 0.29) * delta * 0.8
+			node.rotation.y += delta * 1.8
+			if randf() < 0.25:
+				spawn_charge_spark(node.position, Color(0.5, 0.85, 1.0), 0.5)
+		else:
+			if not it.landed:
+				it.vel.y -= 18.0 * delta
+				node.position += it.vel * delta
+				var ground := _ground_height_at(node.position)
+				if ground > -50.0 and node.position.y <= ground + 0.45:
+					node.position.y = ground + 0.45
+					it.landed = true
+			else:
+				node.rotation.y += delta * 2.0
+			# Recogerla baja el porcentaje.
+			for f in fighters:
+				if f.respawn_timer <= 0.0 and node.position.distance_to(
+						f.position + Vector3(0, 0.9, 0)) < 1.05:
+					f.percent = maxf(0.0, f.percent - 18.0)
+					spawn_hit_spark(node.position, Color(0.45, 1.0, 0.5))
+					_show_banner("%s come la manzana: -18%%" % f.display_name, 1.1)
+					items.erase(it)
+					node.queue_free()
+					break
+
+
+func _ground_height_at(pos: Vector3) -> float:
+	var best := -50.0
+	for p in platforms:
+		var c: Vector2 = p.center
+		if Vector2(pos.x, pos.z).distance_to(c) <= p.radius and p.top <= pos.y + 0.5:
+			best = maxf(best, p.top)
+	return best
+
+
+func on_attack_swing(attacker: Node3D, damage: float, reach: float) -> void:
+	# Los golpes también pegan a la bola Smash.
+	for it in items.duplicate():
+		if it.kind != "smash_ball":
+			continue
+		var to_item: Vector3 = it.node.position - (attacker.position + Vector3(0, 1.1, 0))
+		var flat := Vector3(to_item.x, 0, to_item.z)
+		if flat.length() < reach + 0.5 and absf(to_item.y) < 2.0 \
+				and (flat.length() < 0.9 or flat.normalized().dot(attacker.facing_dir) > 0.15):
+			_damage_smash_ball(it, attacker, damage)
+
+
+func try_projectile_hit_item(proj: Node3D, owner_fighter: Node3D, damage: float) -> bool:
+	for it in items.duplicate():
+		if it.kind == "smash_ball" and proj.position.distance_to(it.node.position) < 0.95:
+			_damage_smash_ball(it, owner_fighter, damage)
+			return true
+	return false
+
+
+func _damage_smash_ball(it: Dictionary, attacker: Node3D, damage: float) -> void:
+	it.health -= damage
+	spawn_hit_spark(it.node.position, Color(0.55, 0.9, 1.0))
+	_shake = maxf(_shake, 0.16)
+	if it.health <= 0.0:
+		items.erase(it)
+		spawn_ko_burst(it.node.position, Color(0.5, 0.85, 1.0))
+		it.node.queue_free()
+		attacker.final_ready = true
+		_show_banner("¡FINAL SMASH de %s! Pulsa ESPECIAL" % attacker.display_name, 1.6)
+		_slowmo_timer = maxf(_slowmo_timer, 0.35)
+
+
+func activate_final(attacker: Node3D, opponent: Node3D) -> void:
+	_show_banner("¡FINAL SMASH!", 1.3)
+	_shake = maxf(_shake, 0.5)
+	_zoom_pulse = maxf(_zoom_pulse, 0.06)
+	_slowmo_timer = maxf(_slowmo_timer, 0.45)
+	spawn_ko_burst(attacker.position + Vector3(0, 1.4, 0), Color(1.0, 0.85, 0.25))
+	final_effects.append({"kind": attacker.char_id, "owner": attacker,
+			"target": opponent, "timer": 0.0, "spawned": 0})
+
+
+func _spawn_hazard(kind: String, owner_fighter: Node3D, target: Node3D,
+		pos: Vector3, vel: Vector3, damage: float, knock: float, radius: float) -> void:
+	var node := Node3D.new()
+	node.position = pos
+	add_child(node)
+	if kind == "potato":
+		_add_sphere(node, 0.42, Vector3.ZERO, Color(0.83, 0.65, 0.35), Vector3(1, 1.25, 0.85))
+		_add_box(node, Vector3(0.7, 0.16, 0.7), Vector3(0, 0.55, 0), Color(0.05, 0.05, 0.06))
+	elif kind == "cluster":
+		for off in [Vector3(-0.4, 0, 0), Vector3(0.4, 0, 0), Vector3(0, 0.45, 0),
+				Vector3(-0.2, -0.4, 0.2), Vector3(0.25, -0.35, -0.2)]:
+			_add_sphere(node, 0.42, off, Color(1.0, 0.83, 0.12), Vector3(1, 1.3, 0.8))
+	else: # fabada
+		_add_sphere(node, 0.55, Vector3.ZERO, Color(0.94, 0.87, 0.66), Vector3(0.95, 1.25, 0.8))
+		_add_sphere(node, 0.3, Vector3(0.3, 0.5, 0.2), Color(0.85, 0.25, 0.12))
+	hazards.append({"node": node, "kind": kind, "owner": owner_fighter,
+			"target": target, "vel": vel, "damage": damage, "knock": knock,
+			"radius": radius, "life": 3.0, "hit_done": false})
+
+
+func _update_finals(delta: float) -> void:
+	for fx in final_effects.duplicate():
+		fx.timer += delta
+		var owner_fighter: Node3D = fx.owner
+		var target: Node3D = fx.target
+		if not is_instance_valid(owner_fighter) or not is_instance_valid(target):
+			final_effects.erase(fx)
+			continue
+		if fx.kind == "papita":
+			# Lluvia de patatas con sombrero sobre el rival.
+			if fx.timer > float(fx.spawned) * 0.13 and fx.spawned < 14:
+				fx.spawned += 1
+				var pos := target.position + Vector3(randf_range(-1.8, 1.8), 11.0,
+						randf_range(-1.8, 1.8))
+				_spawn_hazard("potato", owner_fighter, target, pos,
+						Vector3(randf_range(-1.0, 1.0), -13.0, randf_range(-1.0, 1.0)),
+						7.0, 1.05, 1.4)
+			if fx.timer > 2.4:
+				final_effects.erase(fx)
+		elif fx.kind == "banana":
+			# Racimo explosivo teledirigido.
+			if fx.spawned == 0:
+				fx.spawned = 1
+				var dir3: Vector3 = (target.position - owner_fighter.position)
+				dir3.y = 0.0
+				dir3 = dir3.normalized() if dir3.length() > 0.1 else owner_fighter.facing_dir
+				_spawn_hazard("cluster", owner_fighter, target,
+						owner_fighter.position + Vector3(0, 1.6, 0),
+						dir3 * 13.0 + Vector3(0, 3.0, 0), 24.0, 1.7, 1.5)
+			if fx.timer > 1.2:
+				final_effects.erase(fx)
+		else:
+			# Fabada volcánica: erupción bajo el rival tras un aviso.
+			if fx.spawned == 0 and fx.timer > 0.45:
+				fx.spawned = 1
+				var pos2 := target.position
+				spawn_ko_burst(pos2 + Vector3(0, 0.6, 0), Color(0.9, 0.45, 0.15))
+				_shake = maxf(_shake, 0.65)
+				for i in 7:
+					var a := randf_range(0.0, TAU)
+					_spawn_hazard("fabada", owner_fighter, target,
+							pos2 + Vector3(cos(a) * 0.7, 0.4, sin(a) * 0.7),
+							Vector3(cos(a) * randf_range(1.0, 3.5), randf_range(10.0, 15.0),
+									sin(a) * randf_range(1.0, 3.5)),
+							9.0, 1.25, 1.2)
+				var flat := Vector3(target.position.x - pos2.x, 0, target.position.z - pos2.z)
+				if flat.length() < 3.4:
+					var dir4 := flat.normalized() if flat.length() > 0.1 else Vector3.RIGHT
+					target.take_hit(16.0, dir4, 1.55, owner_fighter)
+			if fx.timer > 1.6:
+				final_effects.erase(fx)
+	for hz in hazards.duplicate():
+		hz.life -= delta
+		if hz.kind == "cluster" and is_instance_valid(hz.target):
+			var to_t: Vector3 = (hz.target.position + Vector3(0, 1.0, 0)) - hz.node.position
+			if to_t.length() > 0.1:
+				hz.vel = hz.vel.lerp(to_t.normalized() * 15.0, minf(1.0, delta * 3.2))
+		else:
+			hz.vel.y -= 26.0 * delta
+		hz.node.position += hz.vel * delta
+		hz.node.rotation.z += delta * 7.0
+		var remove: bool = hz.life <= 0.0
+		if not hz.hit_done and is_instance_valid(hz.target) \
+				and hz.node.position.distance_to(hz.target.position + Vector3(0, 1.0, 0)) < hz.radius:
+			hz.hit_done = true
+			var dir5 := Vector3(hz.vel.x, 0, hz.vel.z)
+			dir5 = dir5.normalized() if dir5.length() > 0.2 else Vector3.RIGHT
+			hz.target.take_hit(hz.damage, dir5, hz.knock, hz.owner)
+			spawn_hit_spark(hz.node.position, Color(1.0, 0.85, 0.3))
+			if hz.kind == "cluster":
+				spawn_ko_burst(hz.node.position, Color(1.0, 0.8, 0.2))
+				_shake = maxf(_shake, 0.6)
+			remove = true
+		if hz.node.position.y < -7.0:
+			remove = true
+		if remove:
+			hazards.erase(hz)
+			hz.node.queue_free()
+
 
 
 func spawn_trail(pos: Vector3, color: Color, size := 0.5) -> void:
