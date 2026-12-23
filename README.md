@@ -1,9 +1,11 @@
 # Super Papita Smash
 
 Juego de peleas 3D estilo Smash Bros con los personajes de la **Patrulla
-Cítrica**, hecho en **Godot 4**. Primera versión jugable: **Superbanana**
-contra **Fabio la Faba**, modelados solo con primitivas 3D de Godot, sin
-assets externos.
+Cítrica** y **Super Papita**, hecho en **Godot 4**. Tres luchadores
+jugables: **Superbanana**, **Fabio la Faba** y **Super Papita** (con su
+modelo de Superpapita Mansion, sin aspiradora), modelados solo con
+primitivas 3D de Godot, sin assets externos. El rival lo controla la
+máquina y sale al azar entre los que no elijas.
 
 ## Cómo se juega
 
@@ -19,6 +21,8 @@ del escenario hasta dejarle sin sus **3 vidas**.
 - **Especial:** K (o X)
   - Superbanana lanza su **cáscara boomerang**, que va y vuelve.
   - Fabio la Faba lanza una **fabona en arco** que pega fuerte.
+  - Super Papita golpea a **cabezazo de patata** y su especial es la
+    **rodada patata**: rueda hacia el rival y lo arrolla.
 - **Táctil:** joystick único de 360 grados abajo a la izquierda, como el de
   Superpapita Mansion, y botones grandes SALTO, GOLPE y ESPECIAL a la
   derecha, con iconos dibujados y tamaño proporcional a la pantalla:

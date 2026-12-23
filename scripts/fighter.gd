@@ -9,7 +9,7 @@ const JUMP_VEL := 13.5
 const DOUBLE_JUMP_VEL := 12.0
 const MAX_FALL := 22.0
 
-var char_id := "banana" # "banana" o "faba"
+var char_id := "banana" # "banana", "faba" o "papita"
 var display_name := "Superbanana"
 var accent := Color(1.0, 0.85, 0.15)
 var percent := 0.0
@@ -42,6 +42,11 @@ var _was_ground := false
 var _dust_timer := 0.0
 var _shadow_blob: MeshInstance3D
 var _cape: MeshInstance3D
+var leg_r: Node3D
+var leg_l: Node3D
+var _roll_timer := 0.0
+var _roll_dir := Vector3.RIGHT
+var _roll_hit_done := false
 
 
 func setup(p_char_id: String, p_platforms: Array, p_game: Node) -> void:
@@ -51,6 +56,9 @@ func setup(p_char_id: String, p_platforms: Array, p_game: Node) -> void:
 	if char_id == "banana":
 		display_name = "Superbanana"
 		accent = Color(1.0, 0.82, 0.1)
+	elif char_id == "papita":
+		display_name = "Super Papita"
+		accent = Color(0.14, 0.15, 0.62) # azul tinta del dibujo original
 	else:
 		display_name = "Fabio la Faba"
 		accent = Color(0.55, 0.85, 0.35)
@@ -71,6 +79,7 @@ func reset_for_match(spawn: Vector3, p_facing: int) -> void:
 	invuln = 0.0
 	respawn_timer = 0.0
 	dead = false
+	_roll_timer = 0.0
 	visible = true
 	jumps_left = 2
 	on_ground = false
@@ -85,6 +94,7 @@ func respawn(spawn: Vector3) -> void:
 	respawn_timer = 0.0
 	jumps_left = 2
 	on_ground = false
+	_roll_timer = 0.0
 	visible = true
 
 
@@ -105,7 +115,20 @@ func step(delta: float, move_dir: Vector3, jump_pressed: bool,
 		return
 	visible = true
 
-	var controlled := hitstun <= 0.0
+	# Rodada-patata de Super Papita: avanza rodando y arrolla al rival.
+	if _roll_timer > 0.0:
+		_roll_timer -= delta
+		velocity.x = _roll_dir.x * 13.5
+		velocity.z = _roll_dir.z * 13.5
+		if game != null and game.has_method("spawn_dust"):
+			game.spawn_dust(position, 0.8)
+		if opponent != null and not _roll_hit_done:
+			var to_o: Vector3 = opponent.position - position
+			to_o.y = 0.0
+			if to_o.length() < 1.7 and absf(opponent.position.y - position.y) < 1.9:
+				if opponent.take_hit(10.0, _roll_dir, 1.2):
+					_roll_hit_done = true
+	var controlled := hitstun <= 0.0 and _roll_timer <= 0.0
 	hitstun = maxf(0.0, hitstun - delta)
 	move_dir.y = 0.0
 	if move_dir.length() > 1.0:
@@ -188,17 +211,37 @@ func _try_attack(opponent: Node3D) -> void:
 	var dy := to_opp.y
 	to_opp.y = 0.0
 	var dist := to_opp.length()
-	if dist < 2.0 and absf(dy) < 1.8:
+	var reach := 2.25 if char_id == "papita" else 2.0 # cabezazo de patata
+	if dist < reach and absf(dy) < 1.8:
 		var dir3 := to_opp.normalized() if dist > 0.05 else facing_dir
 		# Golpea hacia donde mira (o a bocajarro en cualquier dirección).
 		if dist < 0.85 or dir3.dot(facing_dir) > 0.25:
 			facing_dir = dir3
 			facing = 1 if dir3.x >= 0.0 else -1
-			opponent.take_hit(7.0, dir3, 1.0)
+			if char_id == "papita":
+				opponent.take_hit(8.0, dir3, 1.08)
+			else:
+				opponent.take_hit(7.0, dir3, 1.0)
 
 
 func _try_special(opponent: Node3D) -> void:
 	if special_cooldown > 0.0 or game == null:
+		return
+	if char_id == "papita":
+		# ¡Rodada patata! Se encoge y rueda hacia donde mira arrollando.
+		special_cooldown = 1.5
+		_special_anim = 0.62
+		_roll_timer = 0.62
+		_roll_hit_done = false
+		_roll_dir = facing_dir
+		if opponent != null:
+			var to_o: Vector3 = opponent.position - position
+			to_o.y = 0.0
+			if to_o.length() > 0.05 and to_o.length() < 7.0:
+				_roll_dir = to_o.normalized()
+				facing_dir = _roll_dir
+				facing = 1 if _roll_dir.x >= 0.0 else -1
+		velocity.y = maxf(velocity.y, 2.2) # pequeño bote al arrancar a rodar
 		return
 	special_cooldown = 1.15
 	_special_anim = 0.35
@@ -219,6 +262,7 @@ func take_hit(damage: float, dir: Vector3, knock_scale: float) -> bool:
 	velocity.z = d.z * kb
 	velocity.y = (4.5 + percent * 0.115) * knock_scale
 	hitstun = minf(0.22 + percent * 0.0045, 0.85)
+	_roll_timer = 0.0
 	on_ground = false
 	jumps_left = mini(jumps_left, 1)
 	_flash = 0.18
@@ -240,11 +284,33 @@ func _animate(delta: float, move_dir: Vector3) -> void:
 		_walk_time += delta * 11.0
 	var bob := absf(sin(_walk_time)) * 0.1 if moving else sin(Time.get_ticks_msec() * 0.003) * 0.035
 	body_root.position.y = bob
+	body_root.position.z = 0.0
 	_squash = maxf(0.0, _squash - delta)
 	var squash_k := sin(clampf(_squash / 0.16, 0.0, 1.0) * PI) * 0.22
 	var stretch := clampf(absf(velocity.y) * 0.008, 0.0, 0.14) if not on_ground else 0.0
 	body_root.scale = Vector3(1.0 + squash_k - stretch * 0.5, 1.0 - squash_k + stretch, 1.0 + squash_k * 0.6)
 	body_root.rotation.x = lerpf(body_root.rotation.x, clampf(hspeed * 0.02, 0.0, 0.18), minf(1.0, delta * 10.0))
+	if char_id == "papita" and _attack_anim > 0.0:
+		# Cabezazo: todo el cuerpo de patata se lanza hacia delante.
+		var ht := 1.0 - _attack_anim / 0.22
+		body_root.rotation.x = sin(ht * PI) * 0.5
+		body_root.position.z = sin(ht * PI) * 0.35
+	if _roll_timer > 0.0:
+		# Rodando como una patata: giro completo y cuerpo encogido.
+		var rt := 1.0 - _roll_timer / 0.62
+		body_root.rotation.x = -rt * TAU * 1.6
+		body_root.position.y = -0.25 + absf(sin(rt * PI * 3.0)) * 0.12
+		body_root.scale = Vector3(0.92, 0.92, 0.92)
+	elif char_id == "papita":
+		body_root.rotation.z = sin(_walk_time) * 0.06 if moving else 0.0
+	if leg_r != null and leg_l != null:
+		var leg_swing := sin(_walk_time) * 0.85 if moving else 0.0
+		if not on_ground and hitstun <= 0.0:
+			leg_swing = 0.45
+		if _roll_timer > 0.0:
+			leg_swing = 1.2
+		leg_r.rotation.x = leg_swing
+		leg_l.rotation.x = -leg_swing
 	if _cape != null:
 		_cape.rotation.x = 0.16 + sin(Time.get_ticks_msec() * 0.006) * 0.12 + clampf(hspeed * 0.03, 0.0, 0.35)
 	if _shadow_blob != null:
@@ -387,6 +453,8 @@ func _build_model() -> void:
 	model.add_child(body_root)
 	if char_id == "banana":
 		_build_banana(body_root)
+	elif char_id == "papita":
+		_build_papita(body_root)
 	else:
 		_build_faba(body_root)
 
@@ -492,3 +560,72 @@ func _build_faba(parent: Node3D) -> void:
 		_add(parent, _capsule(0.1, 0.3), Vector3(s * 0.22, 0.24, 0), Color(0.25, 0.2, 0.35))
 		_add(parent, _box(Vector3(0.26, 0.16, 0.44)), Vector3(s * 0.22, 0.09, 0.08), brown)
 		_add(parent, _box(Vector3(0.26, 0.1, 0.12)), Vector3(s * 0.22, 0.03, -0.1), brown)
+
+
+func _build_papita(parent: Node3D) -> void:
+	# Super Papita tal cual su modelo de Superpapita Mansion (makePapita),
+	# SIN aspiradora ni mochila: eso era del otro juego.
+	# Original: cuerpo-caja 1.1x1.3x0.8 color patata #e9c47c a y=1.3,
+	# gorra/visera #c99a4e ladeada, ojos grandes, lengua rosa, insignia
+	# dorada con la P azul tinta y extremidades de palillo #23279e.
+	var potato := Color(0.914, 0.769, 0.486) # #e9c47c
+	var potato_dark := Color(0.788, 0.604, 0.306) # #c99a4e
+	var pen := Color(0.137, 0.153, 0.620) # #23279e, azul tinta
+	var gold := Color(1.0, 0.827, 0.420) # #ffd36b
+
+	# Cuerpo de patata: caja como en el original, con ojos de patata
+	# (manchitas) sutiles para que se lea patata y no caja de cartón.
+	_add(parent, _box(Vector3(1.1, 1.3, 0.8)), Vector3(0, 1.3, 0), potato)
+	for spot in [Vector3(-0.38, 0.82, 0.41), Vector3(0.42, 1.72, 0.41),
+			Vector3(-0.56, 1.45, 0.1), Vector3(0.56, 0.95, -0.12),
+			Vector3(0.2, 0.72, -0.41)]:
+		_add(parent, _sphere(0.07), spot, potato_dark, Vector3.ZERO, Vector3(1, 0.75, 0.35))
+	# Gorra/visera marrón ladeada, desplazada a un lado como en el original.
+	_add(parent, _box(Vector3(0.95, 0.42, 0.72)), Vector3(0.22, 2.06, 0), potato_dark,
+			Vector3(0, 0, -0.12))
+	# Ojos grandes del original (blanco r=0.14, pupila azul muy oscuro)
+	# y lengua rosa asomando.
+	for s in [-1.0, 1.0]:
+		_add(parent, _sphere(0.14), Vector3(s * 0.25, 1.62, 0.41), Color.WHITE)
+		_add(parent, _sphere(0.065), Vector3(s * 0.25, 1.62, 0.52), Color(0.063, 0.063, 0.188))
+		var glint := _add(parent, _sphere(0.024), Vector3(s * 0.25 + 0.03, 1.66, 0.575), Color.WHITE)
+		glint.material_override.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		glint.material_override.emission_enabled = true
+		glint.material_override.emission = Color.WHITE
+		glint.material_override.emission_energy_multiplier = 1.5
+	_add(parent, _box(Vector3(0.15, 0.26, 0.05)), Vector3(0.16, 1.29, 0.42),
+			Color(1.0, 0.435, 0.569)) # #ff6f91
+	# Insignia dorada con la P azul tinta en la barriga.
+	_add(parent, _cylinder(0.27, 0.27, 0.05), Vector3(0, 0.98, 0.41), gold, Vector3(PI / 2.0, 0, 0))
+	_add(parent, _torus(0.23, 0.285), Vector3(0, 0.98, 0.43), pen)
+	var p_label := Label3D.new()
+	p_label.text = "P"
+	p_label.font_size = 96
+	p_label.pixel_size = 0.0042
+	p_label.position = Vector3(0, 0.98, 0.455)
+	p_label.modulate = pen
+	parent.add_child(p_label)
+	# Brazos y piernas de palillo azul tinta, con manos/pies de bola,
+	# en las posiciones del rig original.
+	arm_r = Node3D.new()
+	arm_r.position = Vector3(0.62, 1.7, 0)
+	parent.add_child(arm_r)
+	_add(arm_r, _cylinder(0.05, 0.05, 0.7), Vector3(0, -0.35, 0), pen)
+	_add(arm_r, _sphere(0.125), Vector3(0, -0.7, 0), pen)
+	arm_r.rotation.z = 0.5
+	arm_l = Node3D.new()
+	arm_l.position = Vector3(-0.62, 1.7, 0)
+	parent.add_child(arm_l)
+	_add(arm_l, _cylinder(0.05, 0.05, 0.7), Vector3(0, -0.35, 0), pen)
+	_add(arm_l, _sphere(0.125), Vector3(0, -0.7, 0), pen)
+	arm_l.rotation.z = -0.5
+	leg_r = Node3D.new()
+	leg_r.position = Vector3(0.28, 0.85, 0)
+	parent.add_child(leg_r)
+	_add(leg_r, _cylinder(0.05, 0.05, 0.7), Vector3(0, -0.35, 0), pen)
+	_add(leg_r, _sphere(0.15), Vector3(0, -0.7, 0.04), pen, Vector3.ZERO, Vector3(1, 0.8, 1.25))
+	leg_l = Node3D.new()
+	leg_l.position = Vector3(-0.28, 0.85, 0)
+	parent.add_child(leg_l)
+	_add(leg_l, _cylinder(0.05, 0.05, 0.7), Vector3(0, -0.35, 0), pen)
+	_add(leg_l, _sphere(0.15), Vector3(0, -0.7, 0.04), pen, Vector3.ZERO, Vector3(1, 0.8, 1.25))

@@ -47,6 +47,7 @@ var _joy_value := Vector2.ZERO
 var joystick: Control
 var _hud_panels: Array = []
 var _test_mode := false
+var _papita_test := false
 var _test_time := 0.0
 var _test_flags := {}
 var _prev_jump := false
@@ -83,10 +84,14 @@ func _ready() -> void:
 	state = "menu"
 	if "--smash-screenshot" in OS.get_cmdline_user_args():
 		_screenshot_mode = true
-		start_match("banana")
+		start_match("papita")
 	if "--smash-test" in OS.get_cmdline_user_args():
 		_test_mode = true
 		start_match("banana")
+	if "--smash-papita-test" in OS.get_cmdline_user_args():
+		_test_mode = true
+		_papita_test = true
+		start_match("papita")
 
 
 # ------------------------------------------------------------ construcción --
@@ -447,7 +452,9 @@ func _create_fighters(p_player_char: String) -> void:
 	projectiles.clear()
 
 	player_char = p_player_char
-	var cpu_char := "faba" if p_player_char == "banana" else "banana"
+	var others := ["banana", "faba", "papita"]
+	others.erase(p_player_char)
+	var cpu_char: String = others[randi() % others.size()]
 	player = FighterScript.new()
 	player.setup(player_char, platforms, self)
 	add_child(player)
@@ -457,6 +464,9 @@ func _create_fighters(p_player_char: String) -> void:
 	add_child(cpu)
 	cpu.reset_for_match(Vector3(3.5, 0.0, -1.5), -1)
 	fighters = [player, cpu]
+	if _hud_panels.size() >= 2:
+		((_hud_panels[0] as Panel).get_theme_stylebox("panel") as StyleBoxFlat).border_color = player.accent
+		((_hud_panels[1] as Panel).get_theme_stylebox("panel") as StyleBoxFlat).border_color = cpu.accent
 	_update_hud()
 
 
@@ -626,25 +636,23 @@ func _build_menus() -> void:
 	title.position = Vector2(-500, 36)
 	title.size = Vector2(1000, 100)
 	_menu_layer.add_child(title)
-	var subtitle := _label("Patrulla Cítrica: elige tu luchador", 34)
+	var subtitle := _label("Patrulla Cítrica y Super Papita: elige tu luchador", 34)
 	subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	subtitle.set_anchors_preset(Control.PRESET_CENTER_TOP)
 	subtitle.position = Vector2(-500, 138)
 	subtitle.size = Vector2(1000, 50)
 	_menu_layer.add_child(subtitle)
 
-	var btn_banana := _styled_button("Superbanana", 36)
-	btn_banana.set_anchors_preset(Control.PRESET_CENTER)
-	btn_banana.position = Vector2(-470, 120)
-	btn_banana.size = Vector2(420, 84)
-	btn_banana.pressed.connect(func() -> void: start_match("banana"))
-	_menu_layer.add_child(btn_banana)
-	var btn_faba := _styled_button("Fabio la Faba", 36)
-	btn_faba.set_anchors_preset(Control.PRESET_CENTER)
-	btn_faba.position = Vector2(50, 120)
-	btn_faba.size = Vector2(420, 84)
-	btn_faba.pressed.connect(func() -> void: start_match("faba"))
-	_menu_layer.add_child(btn_faba)
+	var roster := [["banana", "Superbanana"], ["faba", "Fabio la Faba"],
+			["papita", "Super Papita"]]
+	for i in roster.size():
+		var btn := _styled_button(roster[i][1], 33)
+		btn.set_anchors_preset(Control.PRESET_CENTER)
+		btn.position = Vector2(-532.0 + float(i) * 362.0, 120)
+		btn.size = Vector2(340, 84)
+		var cid: String = roster[i][0]
+		btn.pressed.connect(func() -> void: start_match(cid))
+		_menu_layer.add_child(btn)
 
 	var help := _label("Joystick 360 o WASD/flechas para moverte en 3D · Saltar: Espacio (doble salto) · " +
 			"Golpe: J · Especial: K\nEcha al rival de la arena por cualquier borde: cuanto más % tenga, " +
@@ -843,30 +851,44 @@ func _physics_process(delta: float) -> void:
 
 	if _screenshot_mode:
 		_screenshot_time += delta
-		if _screenshot_time > 0.05:
-			player.position = Vector3(-2.4, 0, 2.2)
-			cpu.position = Vector3(2.6, 0, -1.8)
+		if _screenshot_time > 0.05 and _screenshot_time <= 1.18:
+			# Pose fija para la captura: Papita de cara a la cámara.
+			player.position = Vector3(-1.5, 0, -0.4)
+			cpu.position = Vector3(1.9, 0, -1.3)
+			cpu.hitstun = 0.5
 			player.velocity = Vector3.ZERO
 			cpu.velocity = Vector3.ZERO
-			player.facing_dir = Vector3(0.8, 0, -0.6).normalized()
-			cpu.facing_dir = Vector3(-0.8, 0, 0.6).normalized()
+			player.facing_dir = Vector3(0.25, 0, 1).normalized()
+			cpu.facing_dir = Vector3(-0.4, 0, 0.8).normalized()
+			cpu.percent = 42.0
 		if _screenshot_time > 0.2:
 			joystick.set_forced(Vector2(0.72, -0.55))
+			_joy_value = Vector2.ZERO # solo pose visual, que no mueva a Papita
 			(touch_buttons["jump"] as Control).set_forced(true)
-			cam_yaw = -0.32
-			cam_pitch = 0.4
-		if _screenshot_time > 1.5:
+			cam_yaw = -0.18
+			cam_pitch = 0.36
+			cam_zoom = 0.8
+		if _screenshot_time > 1.18 and not _test_flags.has("shot_roll"):
+			_test_flags["shot_roll"] = true
+			player.position = Vector3(-1.5, 0, -0.4)
+			cpu.position = Vector3(1.9, 0, -1.3)
+			player.facing_dir = Vector3(0.25, 0, 1).normalized()
+			player._try_attack(cpu) # cabezazo de patata, de cara a la cámara
+		if _screenshot_time > 1.38:
 			_screenshot_mode = false
 			await RenderingServer.frame_post_draw
 			var img := get_viewport().get_texture().get_image()
 			var out := OS.get_environment("SMASH_SHOT")
 			if out == "":
-				out = OS.get_environment("HOME") + "/workspace/smash-captura3.png"
+				out = OS.get_environment("HOME") + "/workspace/smash-superpapita.png"
 			img.save_png(out)
 			print("SMASH_SHOT_SAVED ", out, " ", img.get_size())
 			get_tree().quit()
 	if _test_mode:
-		_run_test(delta)
+		if _papita_test:
+			_run_papita_test(delta)
+		else:
+			_run_test(delta)
 
 
 func _run_test(delta: float) -> void:
@@ -909,6 +931,48 @@ func _run_test(delta: float) -> void:
 				" cpu_percent=", cpu.percent, " facing=", player.facing_dir)
 		print("SMASH_TEST moved3d=", _test_flags.get("moved"), " hit_percent=", _test_flags.get("hit"),
 				" ko_life_lost=", _test_flags.get("ko"), " respawned=", _test_flags.get("respawned"))
+		get_tree().quit()
+
+
+func _run_papita_test(delta: float) -> void:
+	# Verificación de Super Papita: cabezazo y rodada-patata arrollando.
+	_test_time += delta
+	var t := _test_time
+	if t < 0.1 and not _test_flags.has("placed"):
+		_test_flags["placed"] = true
+		player.position = Vector3(-2.0, 0, 0)
+		player.facing_dir = Vector3.RIGHT
+		player.invuln = 9.0
+		cpu.position = Vector3(-0.2, 0, 0)
+		cpu.percent = 0.0
+		cpu.velocity = Vector3.ZERO
+		_touch["attack"] = true
+	elif t < 0.25:
+		_touch["attack"] = false
+	elif t < 0.6 and not _test_flags.has("headbutt"):
+		_test_flags["headbutt"] = cpu.percent > 0.0
+		# Rodada: rival a unos metros, Papita rueda y lo arrolla.
+		player.position = Vector3(-4.0, 0, 0)
+		player.velocity = Vector3.ZERO
+		player.facing_dir = Vector3.RIGHT
+		player.special_cooldown = 0.0
+		cpu.position = Vector3(0.5, 0, 0)
+		cpu.velocity = Vector3.ZERO
+		cpu.percent = 0.0
+		cpu.invuln = 0.0
+		cpu.hitstun = 0.0
+		_test_flags["roll_start_x"] = player.position.x
+		_touch["special"] = true
+	elif t < 0.75:
+		_touch["special"] = false
+	elif t > 2.2 and not _test_flags.has("done"):
+		_test_flags["done"] = true
+		_test_flags["rolled"] = player.position.x > float(_test_flags.get("roll_start_x", -4.0)) + 3.0
+		_test_flags["roll_hit"] = cpu.percent > 0.0
+		print("SMASH_PAPITA_TEST headbutt=", _test_flags.get("headbutt"),
+				" rolled=", _test_flags.get("rolled"),
+				" roll_hit=", _test_flags.get("roll_hit"),
+				" player_char=", player.char_id, " cpu_char=", cpu.char_id)
 		get_tree().quit()
 
 
