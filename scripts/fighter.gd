@@ -36,6 +36,11 @@ var _attack_anim := 0.0
 var _special_anim := 0.0
 var _walk_time := 0.0
 var _flash := 0.0
+var _squash := 0.0
+var _was_ground := false
+var _dust_timer := 0.0
+var _shadow_blob: MeshInstance3D
+var _cape: MeshInstance3D
 
 
 func setup(p_char_id: String, p_platforms: Array, p_game: Node) -> void:
@@ -147,6 +152,17 @@ func step(delta: float, input_dir: float, jump_pressed: bool,
 		if not supported and jumps_left == 2:
 			jumps_left = 1 # salir andando de la plataforma deja el doble salto
 
+	if on_ground and not _was_ground and velocity.y <= 0.0:
+		_squash = 0.16
+		if game != null and game.has_method("spawn_dust"):
+			game.spawn_dust(position, 1.0)
+	_was_ground = on_ground
+	if on_ground and absf(velocity.x) > 4.5:
+		_dust_timer -= delta
+		if _dust_timer <= 0.0:
+			_dust_timer = 0.16
+			if game != null and game.has_method("spawn_dust"):
+				game.spawn_dust(position - Vector3(signf(velocity.x) * 0.35, 0, 0), 0.55)
 	_animate(delta, input_dir if controlled else 0.0)
 
 
@@ -200,8 +216,28 @@ func _animate(delta: float, input_dir: float) -> void:
 	var moving := on_ground and absf(velocity.x) > 0.6
 	if moving:
 		_walk_time += delta * 11.0
-	var bob := absf(sin(_walk_time)) * 0.09 if moving else sin(Time.get_ticks_msec() * 0.003) * 0.03
+	var bob := absf(sin(_walk_time)) * 0.1 if moving else sin(Time.get_ticks_msec() * 0.003) * 0.035
 	body_root.position.y = bob
+	_squash = maxf(0.0, _squash - delta)
+	var squash_k := sin(clampf(_squash / 0.16, 0.0, 1.0) * PI) * 0.22
+	var stretch := clampf(absf(velocity.y) * 0.008, 0.0, 0.14) if not on_ground else 0.0
+	body_root.scale = Vector3(1.0 + squash_k - stretch * 0.5, 1.0 - squash_k + stretch, 1.0 + squash_k * 0.6)
+	body_root.rotation.z = lerpf(body_root.rotation.z, clampf(-velocity.x * 0.022, -0.2, 0.2), minf(1.0, delta * 10.0))
+	if _cape != null:
+		_cape.rotation.x = 0.16 + sin(Time.get_ticks_msec() * 0.006) * 0.12 + clampf(absf(velocity.x) * 0.03, 0.0, 0.35)
+	if _shadow_blob != null:
+		var ground_y := -50.0
+		for p in platforms:
+			if position.x >= p.x1 - 0.25 and position.x <= p.x2 + 0.25 and p.top <= position.y + 0.05:
+				ground_y = maxf(ground_y, p.top)
+		if ground_y > -49.0:
+			_shadow_blob.visible = true
+			_shadow_blob.position = Vector3(0, ground_y - position.y + 0.03, 0.05)
+			var h := clampf(position.y - ground_y, 0.0, 6.0)
+			var sc := clampf(1.0 - h * 0.09, 0.45, 1.0)
+			_shadow_blob.scale = Vector3(sc, 0.12, sc * 0.55)
+		else:
+			_shadow_blob.visible = false
 
 	# Brazos: balanceo al andar, puñetazo al atacar, lanzamiento en el especial.
 	var swing := sin(_walk_time) * 0.7 if moving else 0.12
@@ -308,6 +344,20 @@ func _build_name_label() -> void:
 
 
 func _build_model() -> void:
+	_shadow_blob = MeshInstance3D.new()
+	var blob_mesh := SphereMesh.new()
+	blob_mesh.radius = 0.62
+	blob_mesh.height = 1.24
+	blob_mesh.radial_segments = 20
+	blob_mesh.rings = 10
+	_shadow_blob.mesh = blob_mesh
+	var blob_mat := StandardMaterial3D.new()
+	blob_mat.albedo_color = Color(0.05, 0.12, 0.05, 0.42)
+	blob_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	blob_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_shadow_blob.material_override = blob_mat
+	_shadow_blob.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_shadow_blob)
 	model = Node3D.new()
 	add_child(model)
 	body_root = Node3D.new()
@@ -334,7 +384,12 @@ func _build_arms(parent: Node3D, sleeve: Color, glove: Color, y: float, spread: 
 func _build_face(parent: Node3D, eye_y: float, eye_z: float, spread: float) -> void:
 	for s in [-1.0, 1.0]:
 		_add(parent, _sphere(0.105), Vector3(s * spread, eye_y, eye_z), Color.WHITE)
-		_add(parent, _sphere(0.05), Vector3(s * spread, eye_y, eye_z + 0.075), Color(0.1, 0.1, 0.15))
+		_add(parent, _sphere(0.055), Vector3(s * spread, eye_y, eye_z + 0.075), Color(0.08, 0.08, 0.14))
+		var glint := _add(parent, _sphere(0.022), Vector3(s * spread + 0.025, eye_y + 0.035, eye_z + 0.125), Color.WHITE)
+		glint.material_override.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		glint.material_override.emission_enabled = true
+		glint.material_override.emission = Color.WHITE
+		glint.material_override.emission_energy_multiplier = 1.5
 		# Mejillas rosadas.
 		_add(parent, _sphere(0.085), Vector3(s * (spread + 0.17), eye_y - 0.17, eye_z - 0.02),
 				Color(1.0, 0.62, 0.6), Vector3.ZERO, Vector3(1, 0.7, 0.45))
@@ -347,7 +402,7 @@ func _build_banana(parent: Node3D) -> void:
 	var blue := Color(0.13, 0.3, 0.85)
 
 	# Capa roja de superhéroe.
-	_add(parent, _box(Vector3(0.78, 1.25, 0.07)), Vector3(-0.08, 0.95, -0.36), red,
+	_cape = _add(parent, _box(Vector3(0.78, 1.25, 0.07)), Vector3(-0.08, 0.95, -0.36), red,
 			Vector3(0.16, 0, 0.05))
 	# Cuerpo: plátano curvado hecho con esferas en arco.
 	var points := [
@@ -364,6 +419,7 @@ func _build_banana(parent: Node3D) -> void:
 	# Antifaz rojo y cara.
 	_add(parent, _box(Vector3(0.58, 0.2, 0.1)), Vector3(0.12, 1.42, 0.27), red, Vector3(0, 0, 0.1))
 	_build_face(parent, 1.42, 0.33, 0.15)
+	_add(parent, _torus(0.07, 0.13), Vector3(0.12, 1.22, 0.34), Color(0.45, 0.2, 0.1), Vector3(0.3, 0, PI))
 	# Emblema azul en el pecho y cinturón.
 	_add(parent, _sphere(0.17), Vector3(0.02, 1.02, 0.32), blue, Vector3.ZERO, Vector3(1, 1, 0.4))
 	_add(parent, _torus(0.26, 0.37), Vector3(-0.14, 0.62, 0), blue, Vector3(PI / 2.0, 0, 0.15))

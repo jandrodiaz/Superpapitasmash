@@ -18,8 +18,14 @@ del escenario hasta dejarle sin sus **3 vidas**.
 - **Especial:** K (o X)
   - Superbanana lanza su **cáscara boomerang**, que va y vuelve.
   - Fabio la Faba lanza una **fabona en arco** que pega fuerte.
-- **Táctil:** botones en pantalla (◀ ▶ SALTO GOLPE ESPECIAL), pensado para
-  iPad y móvil.
+- **Táctil:** botones grandes y multitáctil en pantalla (◀ ▶ a la izquierda;
+  SALTO, GOLPE y ESPECIAL a la derecha): puedes mantener la dirección con un
+  pulgar y saltar o golpear con el otro. Solo aparecen en pantallas táctiles.
+- **Cámara:** arrastra con el ratón o con un dedo en una zona libre de la
+  pantalla para girar la vista alrededor del escenario; rueda del ratón o
+  pellizco para acercar/alejar, y tecla **C** o botón **Vista** para volver a
+  la vista lateral clásica. Los botones táctiles tienen prioridad sobre el
+  arrastre.
 - También funciona con mando (stick izquierdo, A saltar, X golpe, B especial).
 
 ## Abrirlo en Godot 4
@@ -31,7 +37,8 @@ del escenario hasta dejarle sin sus **3 vidas**.
 
 Todo el juego se construye por código: `scripts/main.gd` (escenario,
 cámara, HUD, menús e IA), `scripts/fighter.gd` (luchadores y sus modelos
-con primitivas) y `scripts/projectile.gd` (ataques especiales).
+con primitivas), `scripts/projectile.gd` (ataques especiales) y
+`scripts/touch_button.gd` (botones táctiles multitáctil).
 
 ## Exportar a web
 
