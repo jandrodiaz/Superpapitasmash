@@ -2,8 +2,9 @@
 
 Juego de peleas 3D estilo Smash Bros con los personajes de la **Patrulla
 Cítrica** y **Super Papita**, hecho en **Godot 4**. Tres luchadores
-jugables: **Superbanana**, **Fabio la Faba** y **Super Papita** (con su
-modelo de Superpapita Mansion, sin aspiradora), modelados solo con
+jugables: **Superbanana**, **Fabio la Faba** y **Super Papita** (como el
+dibujo original: sombrero de copa negro, capa roja y emblema triangular,
+sin aspiradora), modelados solo con
 primitivas 3D de Godot, sin assets externos. El rival lo controla la
 máquina y sale al azar entre los que no elijas.
 

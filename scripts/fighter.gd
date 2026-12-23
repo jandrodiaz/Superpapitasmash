@@ -479,7 +479,16 @@ func _animate(delta: float, move_dir: Vector3) -> void:
 		leg_r.rotation.x = leg_swing
 		leg_l.rotation.x = -leg_swing
 	if _cape != null:
-		_cape.rotation.x = 0.16 + sin(Time.get_ticks_msec() * 0.006) * 0.12 + clampf(hspeed * 0.03, 0.0, 0.35)
+		if char_id == "papita":
+			# La capa roja del dibujo ondea al correr, saltar y rodar.
+			var flutter := sin(Time.get_ticks_msec() * 0.009 + _walk_time * 0.7)
+			_cape.rotation.x = 0.10 + flutter * 0.07 + clampf(hspeed * 0.035, 0.0, 0.38)
+			_cape.rotation.z = sin(Time.get_ticks_msec() * 0.007) * 0.045
+			_cape.position.y = 0.60 + flutter * 0.025
+			if _roll_timer > 0.0:
+				_cape.rotation.x += sin(Time.get_ticks_msec() * 0.025) * 0.18
+		else:
+			_cape.rotation.x = 0.16 + sin(Time.get_ticks_msec() * 0.006) * 0.12 + clampf(hspeed * 0.03, 0.0, 0.35)
 	if _shadow_blob != null:
 		var ground_y := -50.0
 		for p in platforms:
@@ -538,7 +547,8 @@ func _animate(delta: float, move_dir: Vector3) -> void:
 		_stars.visible = percent >= 80.0 and respawn_timer <= 0.0
 		if _stars.visible:
 			_stars.rotation.y += delta * 4.5
-			_stars.position.y = 2.35 + sin(Time.get_ticks_msec() * 0.008) * 0.07
+			var stars_y := 3.78 if char_id == "papita" else 2.35
+			_stars.position.y = stars_y + sin(Time.get_ticks_msec() * 0.008) * 0.07
 
 
 # ---------------------------------------------------------------- modelos --
@@ -615,7 +625,7 @@ func _build_name_label() -> void:
 	label.text = display_name
 	label.font_size = 72
 	label.pixel_size = 0.0085
-	label.position = Vector3(0.0, 2.55, 0.0)
+	label.position = Vector3(0.0, 3.94 if char_id == "papita" else 2.55, 0.0)
 	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	label.modulate = Color.WHITE
 	label.outline_size = 14
@@ -650,7 +660,7 @@ func _build_model() -> void:
 		_build_faba(body_root)
 	# Estrellas de magullado sobre la cabeza (visibles a % alto).
 	_stars = Node3D.new()
-	_stars.position = Vector3(0, 2.35, 0)
+	_stars.position = Vector3(0, 3.78 if char_id == "papita" else 2.35, 0)
 	_stars.visible = false
 	add_child(_stars)
 	for i in 3:
@@ -781,73 +791,164 @@ func _build_faba(parent: Node3D) -> void:
 		_add(parent, _box(Vector3(0.26, 0.1, 0.12)), Vector3(s * 0.22, 0.03, -0.1), brown)
 
 
-func _build_papita(parent: Node3D) -> void:
-	# Super Papita tal cual su modelo de Superpapita Mansion (makePapita),
-	# SIN aspiradora ni mochila: eso era del otro juego.
-	# Original: cuerpo-caja 1.1x1.3x0.8 color patata #e9c47c a y=1.3,
-	# gorra/visera #c99a4e ladeada, ojos grandes, lengua rosa, insignia
-	# dorada con la P azul tinta y extremidades de palillo #23279e.
-	var potato := Color(0.914, 0.769, 0.486) # #e9c47c
-	var potato_dark := Color(0.788, 0.604, 0.306) # #c99a4e
-	var pen := Color(0.137, 0.153, 0.620) # #23279e, azul tinta
-	var gold := Color(1.0, 0.827, 0.420) # #ffd36b
+func _profile_mesh(points: PackedVector2Array, depth: float) -> ArrayMesh:
+	# Extruye un perfil 2D (sentido antihorario visto desde +Z) para obtener
+	# formas planas de dibujo con volumen: sombrero, pecho, capa, emblema.
+	var tris := Geometry2D.triangulate_polygon(points)
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var hz := depth * 0.5
+	for i in range(0, tris.size(), 3):
+		st.set_normal(Vector3(0, 0, 1))
+		for k in [2, 1, 0]:
+			var p := points[tris[i + k]]
+			st.add_vertex(Vector3(p.x, p.y, hz))
+		st.set_normal(Vector3(0, 0, -1))
+		for k in 3:
+			var p := points[tris[i + k]]
+			st.add_vertex(Vector3(p.x, p.y, -hz))
+	for i in points.size():
+		var a := points[i]
+		var b := points[(i + 1) % points.size()]
+		var edge := b - a
+		var n := Vector3(edge.y, -edge.x, 0).normalized()
+		st.set_normal(n)
+		st.add_vertex(Vector3(a.x, a.y, hz))
+		st.add_vertex(Vector3(b.x, b.y, hz))
+		st.add_vertex(Vector3(b.x, b.y, -hz))
+		st.add_vertex(Vector3(a.x, a.y, hz))
+		st.add_vertex(Vector3(b.x, b.y, -hz))
+		st.add_vertex(Vector3(a.x, a.y, -hz))
+	return st.commit()
 
-	# Cuerpo de patata: caja como en el original, con ojos de patata
-	# (manchitas) sutiles para que se lea patata y no caja de cartón.
-	_add(parent, _box(Vector3(1.1, 1.3, 0.8)), Vector3(0, 1.3, 0), potato)
-	for spot in [Vector3(-0.38, 0.82, 0.41), Vector3(0.42, 1.72, 0.41),
-			Vector3(-0.56, 1.45, 0.1), Vector3(0.56, 0.95, -0.12),
-			Vector3(0.2, 0.72, -0.41)]:
-		_add(parent, _sphere(0.07), spot, potato_dark, Vector3.ZERO, Vector3(1, 0.75, 0.35))
-	# Gorra/visera marrón ladeada, desplazada a un lado como en el original.
-	_add(parent, _box(Vector3(0.95, 0.42, 0.72)), Vector3(0.22, 2.06, 0), potato_dark,
-			Vector3(0, 0, -0.12))
-	# Ojos grandes del original (blanco r=0.14, pupila azul muy oscuro)
-	# y lengua rosa asomando.
+
+func _rounded_taper_profile(half_w: float, half_h: float,
+		top_scale: float, bottom_scale: float) -> PackedVector2Array:
+	# Rectángulo redondeado (superelipse) ligeramente estrechado, como el
+	# cuerpo-cabeza de patata del dibujo: más alto que ancho.
+	var points := PackedVector2Array()
+	var segments := 32
+	for i in segments:
+		var a := TAU * float(i) / float(segments)
+		var c := cos(a)
+		var s := sin(a)
+		var x := signf(c) * pow(absf(c), 0.42) * half_w
+		var y := signf(s) * pow(absf(s), 0.42) * half_h
+		var taper := lerpf(bottom_scale, top_scale, (y / half_h + 1.0) * 0.5)
+		points.append(Vector2(x * taper, y))
+	return points
+
+
+func _build_papita(parent: Node3D) -> void:
+	# Super Papita como el dibujo original de Alejandro, SIN aspiradora:
+	# sombrero de copa negro alto y ancho arriba, cuerpo-cabeza de patata
+	# beige dorada más alto que ancho, ojos cerrados de dos líneas negras,
+	# boca grande abierta negra, pecho azul con emblema triangular rojo
+	# con la P, capa roja grande de borde ondulado y extremidades de
+	# palillo negras con manos y pies azules redondos.
+	var potato := Color(0.83, 0.65, 0.35) # beige dorada del dibujo
+	var potato_dark := Color(0.78, 0.62, 0.34)
+	var black := Color(0.045, 0.045, 0.055)
+	var blue := Color(0.05, 0.48, 0.88)
+	var red := Color(0.88, 0.08, 0.10)
+	var red_dark := Color(0.62, 0.04, 0.07)
+
+	# Capa roja grande tras el cuerpo, visible a ambos lados y con el
+	# borde inferior ondulado en picos, como en el dibujo.
+	var cape_points := PackedVector2Array([
+		Vector2(-1.05, -0.34), Vector2(-0.79, -0.56), Vector2(-0.48, -0.31),
+		Vector2(-0.17, -0.58), Vector2(0.13, -0.31), Vector2(0.44, -0.56),
+		Vector2(0.74, -0.31), Vector2(1.05, -0.38), Vector2(0.98, 0.46),
+		Vector2(0.68, 0.58), Vector2(-0.68, 0.58), Vector2(-0.98, 0.46),
+	])
+	_cape = _add(parent, _profile_mesh(cape_points, 0.09),
+			Vector3(0, 0.60, -0.36), red)
+	# Pliegues laterales de la capa, algo más oscuros y girados.
 	for s in [-1.0, 1.0]:
-		_add(parent, _sphere(0.14), Vector3(s * 0.25, 1.62, 0.41), Color.WHITE)
-		_add(parent, _sphere(0.065), Vector3(s * 0.25, 1.62, 0.52), Color(0.063, 0.063, 0.188))
-		var glint := _add(parent, _sphere(0.024), Vector3(s * 0.25 + 0.03, 1.66, 0.575), Color.WHITE)
-		var gm := StandardMaterial3D.new()
-		gm.albedo_color = Color.WHITE
-		gm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		gm.emission_enabled = true
-		gm.emission = Color.WHITE
-		gm.emission_energy_multiplier = 1.5
-		glint.material_override = gm
-	_add(parent, _box(Vector3(0.15, 0.26, 0.05)), Vector3(0.16, 1.29, 0.42),
-			Color(1.0, 0.435, 0.569)) # #ff6f91
-	# Insignia dorada con la P azul tinta en la barriga.
-	_add(parent, _cylinder(0.27, 0.27, 0.05), Vector3(0, 0.98, 0.41), gold, Vector3(PI / 2.0, 0, 0))
-	_add(parent, _torus(0.23, 0.285), Vector3(0, 0.98, 0.43), pen)
+		_add(_cape, _box(Vector3(0.34, 1.04, 0.05)),
+				Vector3(s * 0.82, -0.04, 0.075), red_dark,
+				Vector3(0, s * -0.38, s * 0.05))
+
+	# Cuerpo-cabeza de patata: rectangular redondeado, más alto que ancho
+	# y ligeramente estrechado hacia arriba, con manchitas sutiles.
+	_add(parent, _profile_mesh(_rounded_taper_profile(0.56, 0.72, 0.92, 1.03), 0.78),
+			Vector3(0, 1.55, 0), potato)
+	# Sombrero de copa NEGRO: alto, ancho arriba y estrecho en la base,
+	# sin ala, apoyado sobre la cabeza.
+	var hat_points := PackedVector2Array([
+		Vector2(-0.50, -0.34), Vector2(0.50, -0.34),
+		Vector2(0.74, 0.34), Vector2(-0.74, 0.34),
+	])
+	var hat := _add(parent, _profile_mesh(hat_points, 0.82), Vector3(0, 2.52, 0), black)
+	# Que el sombrero no deje la cara en sombra: en el dibujo se lee beige.
+	hat.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# Tapa superior apenas más ancha, para que se lea el borde del sombrero.
+	var hat_top := _add(parent, _box(Vector3(1.50, 0.07, 0.84)), Vector3(0, 2.87, 0),
+			Color(0.10, 0.10, 0.12))
+	hat_top.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+	# Ojos cerrados felices: dos líneas verticales negras, sin ojos blancos.
+	for s in [-1.0, 1.0]:
+		_add(parent, _capsule(0.038, 0.52), Vector3(s * 0.22, 1.82, 0.405),
+				black, Vector3(0, 0, s * -0.06), Vector3(1, 1, 0.45))
+
+	# Boca grande abierta sonriendo: media luna negra en la parte baja
+	# de la cara, con el borde superior casi recto.
+	var mouth_points := PackedVector2Array()
+	mouth_points.append(Vector2(0.27, 0.13))
+	mouth_points.append(Vector2(-0.27, 0.13))
+	for i in range(1, 13):
+		var a := PI * float(i) / 12.0
+		mouth_points.append(Vector2(-cos(a) * 0.27, 0.13 - sin(a) * 0.34))
+	_add(parent, _profile_mesh(mouth_points, 0.045), Vector3(0.03, 1.34, 0.405), black)
+
+	# Pecho azul bajo la cabeza, en trapecio, sobre la capa.
+	var chest_points := PackedVector2Array([
+		Vector2(-0.36, -0.28), Vector2(0.36, -0.28),
+		Vector2(0.55, 0.28), Vector2(-0.55, 0.28),
+	])
+	_add(parent, _profile_mesh(chest_points, 0.20), Vector3(0, 0.74, 0.31), blue)
+	# Emblema triangular rojo invertido con borde negro y la P dentro.
+	var emblem_outline := PackedVector2Array([
+		Vector2(0, -0.31), Vector2(0.34, 0.22), Vector2(-0.34, 0.22),
+	])
+	_add(parent, _profile_mesh(emblem_outline, 0.04), Vector3(0, 0.75, 0.425), black)
+	var emblem_points := PackedVector2Array([
+		Vector2(0, -0.26), Vector2(0.28, 0.17), Vector2(-0.28, 0.17),
+	])
+	_add(parent, _profile_mesh(emblem_points, 0.04), Vector3(0, 0.75, 0.45), red)
 	var p_label := Label3D.new()
 	p_label.text = "P"
-	p_label.font_size = 96
-	p_label.pixel_size = 0.0042
-	p_label.position = Vector3(0, 0.98, 0.455)
-	p_label.modulate = pen
+	p_label.font_size = 128
+	p_label.pixel_size = 0.0028
+	p_label.position = Vector3(0, 0.78, 0.485)
+	p_label.modulate = black
 	parent.add_child(p_label)
-	# Brazos y piernas de palillo azul tinta, con manos/pies de bola,
-	# en las posiciones del rig original.
+
+	# Brazos de palillo negros finos con manos azules redondas.
 	arm_r = Node3D.new()
-	arm_r.position = Vector3(0.62, 1.7, 0)
+	arm_r.position = Vector3(0.57, 1.02, 0.02)
 	parent.add_child(arm_r)
-	_add(arm_r, _cylinder(0.05, 0.05, 0.7), Vector3(0, -0.35, 0), pen)
-	_add(arm_r, _sphere(0.125), Vector3(0, -0.7, 0), pen)
-	arm_r.rotation.z = 0.5
+	_add(arm_r, _cylinder(0.028, 0.028, 0.68), Vector3(0.13, -0.30, 0), black,
+			Vector3(0, 0, -0.38))
+	_add(arm_r, _sphere(0.14), Vector3(0.26, -0.61, 0), blue)
 	arm_l = Node3D.new()
-	arm_l.position = Vector3(-0.62, 1.7, 0)
+	arm_l.position = Vector3(-0.57, 1.02, 0.02)
 	parent.add_child(arm_l)
-	_add(arm_l, _cylinder(0.05, 0.05, 0.7), Vector3(0, -0.35, 0), pen)
-	_add(arm_l, _sphere(0.125), Vector3(0, -0.7, 0), pen)
-	arm_l.rotation.z = -0.5
+	_add(arm_l, _cylinder(0.028, 0.028, 0.68), Vector3(-0.13, -0.30, 0), black,
+			Vector3(0, 0, 0.38))
+	_add(arm_l, _sphere(0.14), Vector3(-0.26, -0.61, 0), blue)
+
+	# Piernas de palillo negras con pies azules ovalados.
 	leg_r = Node3D.new()
-	leg_r.position = Vector3(0.28, 0.85, 0)
+	leg_r.position = Vector3(0.25, 0.58, 0.02)
 	parent.add_child(leg_r)
-	_add(leg_r, _cylinder(0.05, 0.05, 0.7), Vector3(0, -0.35, 0), pen)
-	_add(leg_r, _sphere(0.15), Vector3(0, -0.7, 0.04), pen, Vector3.ZERO, Vector3(1, 0.8, 1.25))
+	_add(leg_r, _cylinder(0.030, 0.030, 0.58), Vector3(0, -0.27, 0), black)
+	_add(leg_r, _sphere(0.15), Vector3(0, -0.56, 0.06), blue,
+			Vector3.ZERO, Vector3(0.9, 0.62, 1.35))
 	leg_l = Node3D.new()
-	leg_l.position = Vector3(-0.28, 0.85, 0)
+	leg_l.position = Vector3(-0.25, 0.58, 0.02)
 	parent.add_child(leg_l)
-	_add(leg_l, _cylinder(0.05, 0.05, 0.7), Vector3(0, -0.35, 0), pen)
-	_add(leg_l, _sphere(0.15), Vector3(0, -0.7, 0.04), pen, Vector3.ZERO, Vector3(1, 0.8, 1.25))
+	_add(leg_l, _cylinder(0.030, 0.030, 0.58), Vector3(0, -0.27, 0), black)
+	_add(leg_l, _sphere(0.15), Vector3(0, -0.56, 0.06), blue,
+			Vector3.ZERO, Vector3(0.9, 0.62, 1.35))

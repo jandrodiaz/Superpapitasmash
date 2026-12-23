@@ -63,6 +63,8 @@ var _over_layer: CanvasLayer
 var _over_title: Label
 var _banner_timer := 0.0
 var _screenshot_mode := false
+var _drawing_shot := false
+var _hud_layer: CanvasLayer
 var cam_yaw := 0.0 # 0 = vista por defecto, tras la arena
 var cam_pitch := 0.34
 var cam_zoom := 1.0
@@ -93,6 +95,10 @@ func _ready() -> void:
 	state = "menu"
 	if "--smash-screenshot" in OS.get_cmdline_user_args():
 		_screenshot_mode = true
+		start_match("papita")
+	if "--smash-papita-drawing-shot" in OS.get_cmdline_user_args():
+		_screenshot_mode = true
+		_drawing_shot = true
 		start_match("papita")
 	if "--smash-test" in OS.get_cmdline_user_args():
 		_test_mode = true
@@ -521,6 +527,7 @@ func _hud_panel(pos: Vector2, accent: Color) -> Panel:
 
 func _build_hud() -> void:
 	var layer := CanvasLayer.new()
+	_hud_layer = layer
 	layer.layer = 2
 	add_child(layer)
 	layer.add_child(_hud_panel(Vector2.ZERO, Color(1.0, 0.82, 0.1)))
@@ -881,42 +888,73 @@ func _physics_process(delta: float) -> void:
 
 	if _screenshot_mode:
 		_screenshot_time += delta
-		if _screenshot_time > 0.05 and _screenshot_time <= 1.18:
-			# Pose fija para la captura: Papita de cara a la cámara.
-			player.position = Vector3(-1.5, 0, -0.4)
-			cpu.position = Vector3(1.9, 0, -1.3)
-			cpu.hitstun = 0.5
+		if _drawing_shot:
+			# Captura frontal limpia para comparar el modelo con el dibujo.
+			player.position = Vector3(0, 0, 1.8)
 			player.velocity = Vector3.ZERO
+			player.facing_dir = Vector3(0, 0, 1)
+			player.percent = 0.0
+			player.invuln = 0.0
+			player.hitstun = 0.0
+			cpu.position = player.position
 			cpu.velocity = Vector3.ZERO
-			player.facing_dir = Vector3(0.25, 0, 1).normalized()
-			cpu.facing_dir = Vector3(-0.4, 0, 0.8).normalized()
-			cpu.percent = 128.0 # magullado, con estrellas
-		if _screenshot_time > 0.2:
-			joystick.set_forced(Vector2(0.72, -0.55))
-			_joy_value = Vector2.ZERO # solo pose visual, que no mueva a Papita
-			(touch_buttons["jump"] as Control).set_forced(true)
-			cam_yaw = -0.18
-			cam_pitch = 0.36
-			cam_zoom = 0.8
-		if _screenshot_time > 1.18 and not _test_flags.has("shot_roll"):
-			_test_flags["shot_roll"] = true
-			player.position = Vector3(-3.4, 0, 0.6)
-			cpu.position = Vector3(1.6, 0, -0.9)
-			cpu.percent = 128.0
-			player.facing_dir = Vector3(1, 0, -0.25).normalized()
-			player.special_cooldown = 0.0
-			player._try_special(cpu) # rodada patata con trail hacia el rival
-			spawn_hit_spark(cpu.position + Vector3(0, 1.2, 0), cpu.accent)
-		if _screenshot_time > 1.52:
-			_screenshot_mode = false
-			await RenderingServer.frame_post_draw
-			var img := get_viewport().get_texture().get_image()
-			var out := OS.get_environment("SMASH_SHOT")
-			if out == "":
-				out = OS.get_environment("HOME") + "/workspace/smash-superpapita.png"
-			img.save_png(out)
-			print("SMASH_SHOT_SAVED ", out, " ", img.get_size())
-			get_tree().quit()
+			cpu.respawn_timer = 9.0
+			cpu.visible = false
+			for child in player.get_children():
+				if child is Label3D:
+					child.visible = false
+			_hud_layer.visible = false
+			touch_layer.visible = false
+			cam_yaw = 0.0
+			cam_pitch = 0.08
+			cam_zoom = 0.40
+			if _screenshot_time > 0.9:
+				_screenshot_mode = false
+				await RenderingServer.frame_post_draw
+				var img := get_viewport().get_texture().get_image()
+				var out := OS.get_environment("SMASH_SHOT")
+				if out == "":
+					out = OS.get_environment("HOME") + "/workspace/smash-superpapita-dibujo.png"
+				img.save_png(out)
+				print("SMASH_SHOT_SAVED ", out, " ", img.get_size())
+				get_tree().quit()
+		else:
+			if _screenshot_time > 0.05 and _screenshot_time <= 1.18:
+				# Pose fija para la captura: Papita de cara a la cámara.
+				player.position = Vector3(-1.5, 0, -0.4)
+				cpu.position = Vector3(1.9, 0, -1.3)
+				cpu.hitstun = 0.5
+				player.velocity = Vector3.ZERO
+				cpu.velocity = Vector3.ZERO
+				player.facing_dir = Vector3(0.25, 0, 1).normalized()
+				cpu.facing_dir = Vector3(-0.4, 0, 0.8).normalized()
+				cpu.percent = 128.0 # magullado, con estrellas
+			if _screenshot_time > 0.2:
+				joystick.set_forced(Vector2(0.72, -0.55))
+				_joy_value = Vector2.ZERO # solo pose visual, que no mueva a Papita
+				(touch_buttons["jump"] as Control).set_forced(true)
+				cam_yaw = -0.18
+				cam_pitch = 0.36
+				cam_zoom = 0.8
+			if _screenshot_time > 1.18 and not _test_flags.has("shot_roll"):
+				_test_flags["shot_roll"] = true
+				player.position = Vector3(-3.4, 0, 0.6)
+				cpu.position = Vector3(1.6, 0, -0.9)
+				cpu.percent = 128.0
+				player.facing_dir = Vector3(1, 0, -0.25).normalized()
+				player.special_cooldown = 0.0
+				player._try_special(cpu) # rodada patata con trail hacia el rival
+				spawn_hit_spark(cpu.position + Vector3(0, 1.2, 0), cpu.accent)
+			if _screenshot_time > 1.52:
+				_screenshot_mode = false
+				await RenderingServer.frame_post_draw
+				var img := get_viewport().get_texture().get_image()
+				var out := OS.get_environment("SMASH_SHOT")
+				if out == "":
+					out = OS.get_environment("HOME") + "/workspace/smash-superpapita.png"
+				img.save_png(out)
+				print("SMASH_SHOT_SAVED ", out, " ", img.get_size())
+				get_tree().quit()
 	if _test_mode:
 		if _impact_test:
 			_run_impact_test(delta)
@@ -936,7 +974,7 @@ func _run_impact_test(delta: float) -> void:
 		_test_flags["placed"] = true
 		player.position = Vector3(-1.0, 0, 0)
 		player.facing_dir = Vector3.RIGHT
-		player.invuln = 9.0
+		player.invuln = 0.0
 		cpu.position = Vector3(0.4, 0, 0)
 		cpu.percent = 120.0 # magullado: estrellas visibles
 		cpu.velocity = Vector3.ZERO
@@ -1024,7 +1062,7 @@ func _run_papita_test(delta: float) -> void:
 		_test_flags["placed"] = true
 		player.position = Vector3(-2.0, 0, 0)
 		player.facing_dir = Vector3.RIGHT
-		player.invuln = 9.0
+		player.invuln = 0.0
 		cpu.position = Vector3(-0.2, 0, 0)
 		cpu.percent = 0.0
 		cpu.velocity = Vector3.ZERO
