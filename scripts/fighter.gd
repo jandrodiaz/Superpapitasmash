@@ -45,6 +45,11 @@ var _was_ground := false
 var _dust_timer := 0.0
 var _shadow_blob: MeshInstance3D
 var _cape: MeshInstance3D
+var _partner: Node3D # nacho de Mexican Bros, sigue al taco con retraso
+var _partner_arm_r: Node3D
+var _partner_arm_l: Node3D
+var _partner_leg_r: Node3D
+var _partner_leg_l: Node3D
 var leg_r: Node3D
 var leg_l: Node3D
 var _roll_timer := 0.0
@@ -133,6 +138,12 @@ func setup(p_char_id: String, p_platforms: Array, p_game: Node) -> void:
 	if char_id == "banana":
 		display_name = "Superbanana"
 		accent = Color(1.0, 0.82, 0.1)
+	elif char_id == "mexican":
+		display_name = "Mexican Bros"
+		accent = Color(0.95, 0.55, 0.12)
+	elif char_id == "sidra":
+		display_name = "Sidra Man"
+		accent = Color(0.2, 0.62, 0.3)
 	elif char_id == "papita":
 		display_name = "Super Papita"
 		accent = Color(0.14, 0.15, 0.62) # azul tinta del dibujo original
@@ -710,6 +721,12 @@ func _try_special(opponent: Node3D) -> void:
 	if char_id == "papita":
 		special_cooldown = 1.5
 		_pending = "roll" # se encoge (anticipación) y luego rueda
+	elif char_id == "mexican":
+		special_cooldown = 1.0 # jalapeño picante
+		_pending = "special"
+	elif char_id == "sidra":
+		special_cooldown = 1.25 # chorro de sidra escanciado
+		_pending = "special"
 	else:
 		special_cooldown = 1.15
 		_pending = "special"
@@ -782,14 +799,17 @@ func take_hit(damage: float, dir: Vector3, knock_scale: float,
 			_break_shield()
 		return true
 	percent += damage
-	var kb := (5.0 + percent * 0.17) * knock_scale
+	# Knockback suave: a % bajo/medio un golpe normal apenas desplaza y
+	# la trayectoria es más horizontal que vertical; solo a % alto o con
+	# smash cargado/Final Smash (knock_scale grande) lanza de verdad.
+	var kb := (3.1 + percent * 0.072) * knock_scale
 	var d := dir
 	d.y = 0.0
 	d.z = 0.0
 	d = d.normalized() if d.length() > 0.05 else Vector3.RIGHT
 	velocity.x = d.x * kb
 	velocity.z = d.z * kb
-	velocity.y = (4.5 + percent * 0.115) * knock_scale
+	velocity.y = (2.5 + percent * 0.042) * knock_scale
 	hitstun = minf(0.22 + percent * 0.0045, 0.85)
 	_roll_timer = 0.0
 	_windup = 0.0
@@ -908,6 +928,20 @@ func _animate(delta: float, move_dir: Vector3) -> void:
 				_cape.rotation.x += sin(Time.get_ticks_msec() * 0.025) * 0.18
 		else:
 			_cape.rotation.x = 0.16 + sin(Time.get_ticks_msec() * 0.006) * 0.12 + clampf(hspeed * 0.03, 0.0, 0.35)
+	if _partner != null:
+		# El nacho sigue al taco con un pequeño retraso (dúo tipo Ice
+		# Climbers simplificado: un solo %, vidas y escudo para los dos).
+		var back := -float(facing)
+		var target := Vector3(back * 1.02, absf(sin(_walk_time - 0.9)) * 0.12 if moving else 0.0, 0.38)
+		_partner.position = _partner.position.lerp(target, minf(1.0, delta * 7.0))
+		_partner.rotation.y = lerp_angle(_partner.rotation.y, atan2(facing_dir.x, facing_dir.z), minf(1.0, delta * 10.0))
+		_partner.visible = model.visible and respawn_timer <= 0.0
+		var pswing := sin(_walk_time - 0.9) * 0.8 if moving else 0.1
+		if _partner_arm_r != null:
+			_partner_arm_r.rotation.x = pswing
+			_partner_arm_l.rotation.x = -pswing
+			_partner_leg_r.rotation.x = -pswing
+			_partner_leg_l.rotation.x = pswing
 	if _shadow_blob != null:
 		var ground_y := -50.0
 		for p in platforms:
@@ -1115,6 +1149,10 @@ func _build_model() -> void:
 		_build_banana(body_root)
 	elif char_id == "papita":
 		_build_papita(body_root)
+	elif char_id == "mexican":
+		_build_mexican(body_root)
+	elif char_id == "sidra":
+		_build_sidra(body_root)
 	else:
 		_build_faba(body_root)
 	# Estrellas de magullado sobre la cabeza (visibles a % alto).
@@ -1477,3 +1515,146 @@ func _build_papita(parent: Node3D) -> void:
 	_add(leg_l, _cylinder(0.030, 0.030, 0.58), Vector3(0, -0.27, 0), black)
 	_add(leg_l, _sphere(0.15), Vector3(0, -0.56, 0.06), blue,
 			Vector3.ZERO, Vector3(0.9, 0.62, 1.35))
+
+
+func _stick_limb(parent: Node3D, pos: Vector3, side: float, hand: Color) -> Node3D:
+	# Brazo de palillo negro con mano redonda, como en los dibujos.
+	var arm := Node3D.new()
+	arm.position = pos
+	parent.add_child(arm)
+	_add(arm, _cylinder(0.028, 0.028, 0.62), Vector3(side * 0.12, -0.27, 0),
+			Color(0.05, 0.05, 0.06), Vector3(0, 0, side * -0.38))
+	_add(arm, _sphere(0.13), Vector3(side * 0.24, -0.56, 0), hand)
+	return arm
+
+
+func _stick_leg(parent: Node3D, pos: Vector3, foot: Color) -> Node3D:
+	var leg := Node3D.new()
+	leg.position = pos
+	parent.add_child(leg)
+	_add(leg, _cylinder(0.03, 0.03, 0.52), Vector3(0, -0.24, 0),
+			Color(0.05, 0.05, 0.06))
+	_add(leg, _sphere(0.14), Vector3(0, -0.5, 0.06), foot,
+			Vector3.ZERO, Vector3(0.9, 0.6, 1.35))
+	return leg
+
+
+func _drawn_face(parent: Node3D, eye_y: float, eye_z: float, spread: float,
+		serious := false) -> void:
+	# Cara del dibujo: ojos de dos líneas verticales negras.
+	var black := Color(0.05, 0.05, 0.06)
+	for s in [-1.0, 1.0]:
+		_add(parent, _capsule(0.035, 0.42), Vector3(s * spread, eye_y, eye_z),
+				black, Vector3.ZERO, Vector3(1, 1, 0.45))
+	if serious:
+		# Boca recta y seria de Sidra Man.
+		_add(parent, _box(Vector3(0.42, 0.055, 0.04)),
+				Vector3(0, eye_y - 0.42, eye_z), black)
+	else:
+		# Sonrisa abierta: media luna negra.
+		var mouth := PackedVector2Array()
+		mouth.append(Vector2(0.24, 0.1))
+		mouth.append(Vector2(-0.24, 0.1))
+		for i in range(1, 11):
+			var a := PI * float(i) / 10.0
+			mouth.append(Vector2(-cos(a) * 0.24, 0.1 - sin(a) * 0.28))
+		_add(parent, _profile_mesh(mouth, 0.04),
+				Vector3(0, eye_y - 0.38, eye_z), black)
+
+
+func _build_mexican(parent: Node3D) -> void:
+	# Mexican Bros del dibujo: taco semicircular con borde ondulado y
+	# sonrisa (el principal) y nacho triangular que le sigue detrás.
+	var tortilla := Color(0.96, 0.78, 0.42)
+	var tortilla_dark := Color(0.88, 0.64, 0.3)
+	var black := Color(0.05, 0.05, 0.06)
+	# Taco: semicírculo extruido.
+	var taco := PackedVector2Array()
+	taco.append(Vector2(-0.72, 0.0))
+	for i in range(1, 16):
+		var a := PI - PI * float(i) / 15.0
+		taco.append(Vector2(cos(a) * 0.72, sin(a) * 0.78))
+	taco.append(Vector2(0.72, 0.0))
+	_add(parent, _profile_mesh(taco, 0.52), Vector3(0, 0.62, 0), tortilla)
+	# Borde ondulado de relleno: lechuga, tomate y queso asomando.
+	var fill_colors := [Color(0.35, 0.78, 0.3), Color(0.9, 0.22, 0.16),
+			Color(1.0, 0.78, 0.2), Color(0.35, 0.78, 0.3)]
+	for i in 9:
+		var a := PI - PI * float(i) / 8.0
+		_add(parent, _sphere(0.15),
+				Vector3(cos(a) * 0.7, 0.62 + sin(a) * 0.78, 0.05),
+				fill_colors[i % fill_colors.size()],
+				Vector3.ZERO, Vector3(1.15, 0.8, 0.9))
+	# Manchitas tostadas de la tortilla.
+	for pos in [Vector3(-0.42, 0.82, 0.27), Vector3(0.45, 0.95, 0.27),
+			Vector3(0.1, 0.72, 0.27)]:
+		_add(parent, _sphere(0.09), pos, tortilla_dark,
+				Vector3.ZERO, Vector3(1, 0.8, 0.3))
+	_drawn_face(parent, 1.12, 0.28, 0.2)
+	arm_r = _stick_limb(parent, Vector3(0.66, 0.85, 0.02), 1.0, Color(0.9, 0.22, 0.16))
+	arm_l = _stick_limb(parent, Vector3(-0.66, 0.85, 0.02), -1.0, Color(0.35, 0.78, 0.3))
+	leg_r = _stick_leg(parent, Vector3(0.3, 0.56, 0.02), black)
+	leg_l = _stick_leg(parent, Vector3(-0.3, 0.56, 0.02), black)
+	# Nacho: triángulo con sonrisa, nodo aparte que sigue con retraso.
+	_partner = Node3D.new()
+	_partner.position = Vector3(-1.02, 0, 0.38)
+	add_child(_partner)
+	var nacho := PackedVector2Array([
+		Vector2(-0.55, 0.0), Vector2(0.55, 0.0), Vector2(0.05, 1.05)])
+	_add(_partner, _profile_mesh(nacho, 0.34), Vector3(0, 0.52, 0),
+			Color(0.98, 0.82, 0.45))
+	for pos in [Vector3(-0.2, 0.72, 0.18), Vector3(0.22, 0.9, 0.18),
+			Vector3(0.02, 1.18, 0.18)]:
+		_add(_partner, _sphere(0.07), pos, tortilla_dark,
+				Vector3.ZERO, Vector3(1, 0.8, 0.3))
+	# Un poco de salsa roja en la punta.
+	_add(_partner, _sphere(0.16), Vector3(0.05, 1.52, 0),
+			Color(0.88, 0.16, 0.12), Vector3.ZERO, Vector3(1, 0.75, 0.8))
+	_drawn_face(_partner, 1.02, 0.19, 0.16)
+	_partner_arm_r = _stick_limb(_partner, Vector3(0.48, 0.78, 0.02), 1.0, Color(1.0, 0.78, 0.2))
+	_partner_arm_l = _stick_limb(_partner, Vector3(-0.48, 0.78, 0.02), -1.0, Color(0.9, 0.22, 0.16))
+	_partner_leg_r = _stick_leg(_partner, Vector3(0.24, 0.52, 0.02), black)
+	_partner_leg_l = _stick_leg(_partner, Vector3(-0.24, 0.52, 0.02), black)
+
+
+func _build_sidra(parent: Node3D) -> void:
+	# Sidra Man del dibujo: botella de sidra verde con cuello, tapón y
+	# cara seria de dos ojos verticales y boca recta.
+	var glass := Color(0.13, 0.42, 0.22)
+	var glass_dark := Color(0.08, 0.3, 0.16)
+	var black := Color(0.05, 0.05, 0.06)
+	# Cuerpo de botella: perfil con hombros y cuello.
+	var bottle := PackedVector2Array([
+		Vector2(-0.5, 0.0), Vector2(0.5, 0.0), Vector2(0.52, 0.85),
+		Vector2(0.34, 1.22), Vector2(0.19, 1.38), Vector2(0.19, 1.78),
+		Vector2(-0.19, 1.78), Vector2(-0.19, 1.38), Vector2(-0.34, 1.22),
+		Vector2(-0.52, 0.85)])
+	_add(parent, _profile_mesh(bottle, 0.62), Vector3(0, 0.5, 0), glass)
+	# Brillo vertical del cristal.
+	_add(parent, _box(Vector3(0.13, 1.15, 0.04)), Vector3(-0.3, 1.05, 0.32),
+			Color(0.55, 0.85, 0.6))
+	# Tapón/corcho y precinto.
+	_add(parent, _cylinder(0.21, 0.21, 0.24), Vector3(0, 2.4, 0),
+			Color(0.82, 0.66, 0.42))
+	_add(parent, _cylinder(0.23, 0.23, 0.12), Vector3(0, 2.28, 0),
+			Color(0.78, 0.14, 0.14))
+	# Etiqueta crema con manzana roja y texto.
+	_add(parent, _box(Vector3(0.78, 0.72, 0.05)), Vector3(0, 0.92, 0.32),
+			Color(0.96, 0.91, 0.76))
+	_add(parent, _sphere(0.15), Vector3(0, 1.12, 0.37), Color(0.85, 0.16, 0.14),
+			Vector3.ZERO, Vector3(1, 0.92, 0.45))
+	_add(parent, _sphere(0.08), Vector3(0.1, 1.28, 0.37), Color(0.3, 0.7, 0.3),
+			Vector3(0, 0, -0.6), Vector3(1.3, 0.5, 0.4))
+	var label := Label3D.new()
+	label.text = "SIDRA"
+	label.font_size = 96
+	label.pixel_size = 0.0022
+	label.position = Vector3(0, 0.76, 0.36)
+	label.modulate = glass_dark
+	parent.add_child(label)
+	# Cara seria sobre la etiqueta, en el cristal.
+	_drawn_face(parent, 1.72, 0.33, 0.17, true)
+	arm_r = _stick_limb(parent, Vector3(0.52, 1.25, 0.02), 1.0, Color(0.85, 0.16, 0.14))
+	arm_l = _stick_limb(parent, Vector3(-0.52, 1.25, 0.02), -1.0, Color(0.85, 0.16, 0.14))
+	leg_r = _stick_leg(parent, Vector3(0.26, 0.54, 0.02), black)
+	leg_l = _stick_leg(parent, Vector3(-0.26, 0.54, 0.02), black)

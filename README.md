@@ -1,12 +1,21 @@
 # Super Papita Smash
 
 Juego de peleas 2.5D estilo Smash Bros con los personajes de la **Patrulla
-Cítrica** y **Super Papita**, hecho en **Godot 4**. Tres luchadores
-jugables: **Superbanana**, **Fabio la Faba** y **Super Papita** (como el
-dibujo original: sombrero de copa negro, capa roja y emblema triangular,
-sin aspiradora), modelados solo con
-primitivas 3D de Godot, sin assets externos. El rival lo controla la
-máquina y sale al azar entre los que no elijas.
+Cítrica** y **Super Papita**, hecho en **Godot 4**. Cinco luchadores
+jugables: **Superbanana**, **Fabio la Faba**, **Mexican Bros** (taco y
+nacho en dúo, como el dibujo), **Sidra Man** (botella de sidra seria, como
+el dibujo) y **Super Papita** (sombrero de copa negro, capa roja y emblema
+triangular, sin aspiradora), modelados solo con primitivas 3D de Godot, sin
+assets externos.
+
+## Modo arcade por niveles
+
+Elige tu luchador y vence a los demás en orden, **cada uno en su sitio**:
+Superbanana en **Jungle Japes**, Fabio la Faba en **la cazuela de fabada**,
+Mexican Bros en **la taquería**, Sidra Man en **el llagar de sidra** y
+Super Papita en **la mansión**. La IA se vuelve más difícil en cada nivel;
+al perder puedes reintentar el nivel y al ganarlos todos eres campeón.
+También hay **combate suelto** contra un rival al azar en su escenario.
 
 ## Cómo se juega
 
@@ -23,6 +32,8 @@ del escenario hasta dejarle sin sus **3 vidas**.
 - **Especial:** K (o X)
   - Superbanana lanza su **cáscara boomerang**, que va y vuelve.
   - Fabio la Faba lanza una **fabona en arco** que pega fuerte.
+  - Mexican Bros lanza un **jalapeño picante** y Sidra Man un **chorro de
+    sidra escanciado** en arco que empuja.
   - Todos golpean con **puñetazos** (golpe normal), **patada** smash
     cargada y patada voladora en el aire. El especial de Super Papita es
     la **rodada patata**: rueda hacia el rival y lo arrolla.
@@ -91,16 +102,21 @@ plantillas de exportación si te lo pide y exporta a `build/web/index.html`.
   golpes o con proyectiles) y una **manzana** que baja tu % en 18. Quien
   rompe la bola obtiene el **Final Smash** con ESPECIAL: lluvia de patatas
   con sombrero (Super Papita), racimo explosivo teledirigido (Superbanana)
-  o fabada volcánica (Fabio). El HUD avisa con «FINAL!» y aura dorada.
+  fabada volcánica (Fabio), lluvia de tacos de la piñata (Mexican Bros) o
+géiser de sidra escanciada (Sidra Man). El HUD avisa con «FINAL!» y aura dorada.
 - La IA usa escudo, esquiva, agarre contra escudo, smash cargado ocasional,
   recuperación, objetos y su Final Smash, sin ser perfecta.
 
-- **Escenario Jungle Japes en 2.5D:** dos orillas amplias de hierba con
-  bloques verdes, palmeras y barriles, río central animado con plataforma
-  de madera amplia sobre el agua y plataformas altas sobre cada orilla.
-  Caer al río no es KO: salpica, suma 6% y la corriente te devuelve a la
-  orilla. Las zonas de KO están alejadas y el agarre de borde es generoso,
-  así que solo pierdes vida si sales despedido de verdad.
+- **Escenarios-casa en 2.5D**, uno por luchador, con la misma geometría
+  jugable amplia (dos bases, plataforma central y dos altas): Jungle Japes
+  (río que te devuelve a la orilla con +6%), la cazuela de fabada, la
+  taquería con cactus y sombrero gigante, el llagar con barriles y botellas
+  y la mansión con retratos y lámpara. Caer bajo el escenario no es KO:
+  vuelves con +6%. Las zonas de KO están alejadas y el agarre de borde es
+  generoso, así que solo pierdes vida si sales despedido de verdad.
+- **Knockback suave:** los golpes normales empujan poco a % bajo/medio y
+  con trayectoria más horizontal que vertical; solo a % alto o con smash
+  cargado/Final Smash se sale despedido de verdad.
 
 - **Rendimiento (web iPhone/iPad):** sin glow ni ajuste de color, sombras
   ortogonales de un solo split y solo proyectadas por los luchadores,
