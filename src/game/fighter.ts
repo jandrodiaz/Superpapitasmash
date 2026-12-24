@@ -1264,6 +1264,11 @@ export class Fighter implements FighterLike {
         this.cape.rotation.z = Math.sin(now * 0.007) * 0.045;
         this.cape.position.y = 0.6 + flutter * 0.025;
         if (this.rollTimer > 0) this.cape.rotation.x += Math.sin(now * 0.025) * 0.18;
+      } else if (this.charId === 'banana') {
+        const flutter = Math.sin(now * 0.01 + this.walkTime * 0.85);
+        this.cape.rotation.x = 0.22 + flutter * 0.09 + clamp(hspeed * 0.045, 0, 0.52);
+        this.cape.rotation.z = Math.sin(now * 0.0075) * 0.06;
+        if (!this.onGround) this.cape.rotation.x += 0.22;
       } else {
         this.cape.rotation.x = 0.16 + Math.sin(now * 0.006) * 0.12 + clamp(hspeed * 0.03, 0, 0.35);
       }
@@ -1559,43 +1564,223 @@ export class Fighter implements FighterLike {
   }
 
   private buildBanana(parent: THREE.Group): void {
-    const yellow = 0xffd41f;
-    const yellowDark = 0xedb314;
-    const red = 0xd92429;
-    const blue = 0x214dd9;
+    const yellow = 0xfce029;
+    const yellowSoft = 0xf2d21d;
+    const limeGreen = 0x7fd11f;
+    const limeTip = 0x6abf15;
+    const stemDark = 0x3b6e0d;
+    const bootBrown = 0x9b683b;
+    const bootCuff = 0xad7848;
+    const bootSole = 0x6d4522;
+    const browDark = 0x302216;
+    const pupilDark = 0x261c14;
+    const red = 0xdc1e28;
+    const redDark = 0xa3101a;
+    const gold = 0xffcf33;
 
-    this.cape = this.add(parent, new THREE.BoxGeometry(0.78, 1.25, 0.07), [-0.08, 0.95, -0.36], red, [0.16, 0, 0.05]);
-    const points: Array<[number, number, number]> = [
-      [-0.3, 0.38, 0],
-      [-0.22, 0.72, 0],
-      [-0.08, 1.05, 0],
-      [0.1, 1.36, 0],
-      [0.3, 1.62, 0],
+    // 1) Flowing Hero Cape (pivoted at upper shoulders behind the backpack!)
+    const capePivot = new THREE.Group();
+    capePivot.position.set(0, 1.52, -0.34);
+    parent.add(capePivot);
+    const capePts: Array<[number, number]> = [
+      [-0.78, -1.08],
+      [-0.48, -1.24],
+      [-0.18, -1.06],
+      [0.08, -1.26],
+      [0.36, -1.08],
+      [0.72, -1.16],
+      [0.54, -0.02],
+      [0.34, 0.08],
+      [-0.34, 0.08],
+      [-0.54, -0.02],
     ];
-    const radii = [0.24, 0.33, 0.37, 0.34, 0.25];
-    for (let i = 0; i < points.length; i++) {
-      this.add(parent, new THREE.SphereGeometry(radii[i], 14, 10), points[i], yellow, [0, 0, 0], [1, 1.18, 0.92]);
+    this.add(capePivot, extrudeProfile(capePts, 0.065), [0, -0.02, -0.18], red);
+    for (const s of [-1, 1]) {
+      this.add(capePivot, new THREE.BoxGeometry(0.24, 1.06, 0.045), [s * 0.54, -0.54, -0.13], redDark, [0, s * -0.32, s * -0.06]);
     }
-    this.add(parent, new THREE.CapsuleGeometry(0.07, 1.0, 6, 8), [-0.02, 1.0, 0.3], yellowDark, [0, 0, -0.32]);
-    this.add(parent, new THREE.CylinderGeometry(0.03, 0.09, 0.3, 10), [0.44, 1.86, 0], 0x66401a, [0, 0, -0.7]);
-    this.add(parent, new THREE.BoxGeometry(0.58, 0.2, 0.1), [0.12, 1.42, 0.27], red, [0, 0, 0.1]);
-    this.buildFace(parent, 1.42, 0.33, 0.15);
-    this.add(parent, new THREE.TorusGeometry(0.1, 0.03, 8, 16), [0.12, 1.22, 0.34], 0x73331a, [0.3, 0, Math.PI]);
-    this.add(parent, new THREE.SphereGeometry(0.17, 12, 8), [0.02, 1.02, 0.32], blue, [0, 0, 0], [1, 1, 0.4]);
-    this.add(parent, new THREE.TorusGeometry(0.31, 0.055, 8, 18), [-0.14, 0.62, 0], blue, [Math.PI / 2, 0, 0.15]);
-    this.buildArms(parent, yellow, 0xffffff, 1.22, 0.42);
+    // Gold shoulder clasps anchoring cape over the backpack seam
+    for (const s of [-1, 1]) {
+      this.add(capePivot, new THREE.SphereGeometry(0.085, 10, 8), [s * 0.34, 0.06, 0.14], gold, [0, 0, 0], [1, 1, 0.55]);
+    }
+    this.cape = capePivot;
+
+    // 2) Smooth curved banana body (green bottom tip -> bright yellow body -> green top neck)
+    const bodyCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 0.44, 0.42),   // bottom green tip sweeping forward
+      new THREE.Vector3(0, 0.68, 0.2),    // lower curve
+      new THREE.Vector3(0, 0.98, 0.02),   // plump belly
+      new THREE.Vector3(0, 1.32, -0.04),  // chest
+      new THREE.Vector3(0, 1.62, -0.08),  // face area
+      new THREE.Vector3(0, 1.88, -0.15),  // upper lime neck
+      new THREE.Vector3(0, 2.08, -0.24),  // top flared green stem
+    ]);
+    const colorTip = new THREE.Color(limeTip);
+    const colorLime = new THREE.Color(limeGreen);
+    const colorYel = new THREE.Color(yellow);
+    const colorMid = new THREE.Color(yellowSoft);
+    const segs = 12;
+    const sampleRadius = (t: number): number => {
+      if (t < 0.08) return 0.11 + (t / 0.08) * 0.12;
+      if (t < 0.48) return 0.23 + Math.sin(((t - 0.08) / 0.4) * Math.PI * 0.6) * 0.22;
+      if (t < 0.8) return 0.44 - ((t - 0.48) / 0.32) * 0.14;
+      if (t < 0.94) return 0.3 - ((t - 0.8) / 0.14) * 0.18;
+      return 0.12 + ((t - 0.94) / 0.06) * 0.035;
+    };
+    const sampleColor = (t: number): number => {
+      const c = new THREE.Color();
+      if (t < 0.16) c.copy(colorTip).lerp(colorLime, t / 0.16);
+      else if (t < 0.32) c.copy(colorLime).lerp(colorYel, (t - 0.16) / 0.16);
+      else if (t < 0.72) c.copy(colorYel).lerp(colorMid, Math.sin(((t - 0.32) / 0.4) * Math.PI) * 0.18);
+      else if (t < 0.86) c.copy(colorYel).lerp(colorLime, (t - 0.72) / 0.14);
+      else c.copy(colorLime).lerp(colorTip, (t - 0.86) / 0.14);
+      return c.getHex();
+    };
+    // Smooth rounded bottom green tip sphere
+    const botPt = bodyCurve.getPoint(0);
+    this.add(parent, new THREE.SphereGeometry(0.115, 14, 10), [botPt.x, botPt.y, botPt.z], limeTip, [0.4, 0, 0], [0.98, 1.15, 1.05]);
+    const up = new THREE.Vector3(0, 1, 0);
+    for (let i = 0; i < segs; i++) {
+      const t0 = i / segs;
+      const t1 = (i + 1) / segs;
+      const tm = (t0 + t1) * 0.5;
+      const p0 = bodyCurve.getPoint(t0);
+      const p1 = bodyCurve.getPoint(t1);
+      const dir = new THREE.Vector3().subVectors(p1, p0);
+      const len = dir.length();
+      const quat = new THREE.Quaternion().setFromUnitVectors(up, dir.clone().normalize());
+      const euler = new THREE.Euler().setFromQuaternion(quat);
+      const col = sampleColor(tm);
+      const r0 = sampleRadius(t0);
+      const r1 = sampleRadius(t1);
+      // Slight scaleZ plumpness for classic rounded cartoon banana volume
+      this.add(
+        parent,
+        new THREE.CylinderGeometry(r1, r0, len * 1.14, 16),
+        [(p0.x + p1.x) * 0.5, (p0.y + p1.y) * 0.5, (p0.z + p1.z) * 0.5],
+        col,
+        [euler.x, euler.y, euler.z],
+        [0.95, 1, 1.03],
+      );
+    }
+    // Hollow recessed green stem opening at peak
+    const topPt = bodyCurve.getPoint(1);
+    const topTan = bodyCurve.getTangent(1).normalize();
+    const stemQuat = new THREE.Quaternion().setFromUnitVectors(up, topTan);
+    const stemEuler = new THREE.Euler().setFromQuaternion(stemQuat);
+    const stemRim = new THREE.Mesh(new THREE.TorusGeometry(0.118, 0.036, 8, 16), this.mat(limeTip));
+    stemRim.position.copy(topPt);
+    stemRim.rotation.copy(stemEuler);
+    stemRim.rotateX(Math.PI / 2);
+    parent.add(stemRim);
+    const stemHole = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.095, 0.095, 0.04, 12),
+      new THREE.MeshBasicMaterial({ color: stemDark }),
+    );
+    stemHole.position.copy(topPt).addScaledVector(topTan, -0.01);
+    stemHole.rotation.copy(stemEuler);
+    parent.add(stemHole);
+
+    // 3) Expressive Face (matching reference image: close oval eyes, droopy lids, thick brows, big green nose, smile)
+    const eyeY = 1.66;
+    const eyeZ = 0.285;
+    const eyeSpread = 0.115;
+    const glintMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    for (const s of [-1, 1]) {
+      // Plump vertical white oval eye
+      this.add(parent, new THREE.SphereGeometry(0.125, 12, 10), [s * eyeSpread, eyeY, eyeZ], 0xffffff, [0, 0, s * -0.06], [0.88, 1.24, 0.58]);
+      // Half-drooped yellow upper eyelid for confident friendly smirk
+      this.add(
+        parent,
+        new THREE.SphereGeometry(0.132, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.48),
+        [s * eyeSpread, eyeY + 0.025, eyeZ + 0.006],
+        yellow,
+        [0.14, 0, s * -0.1],
+        [0.9, 1.15, 0.62],
+      );
+      // Dark brown pupil + bright specular glint
+      this.add(parent, new THREE.SphereGeometry(0.06, 10, 8), [s * eyeSpread * 0.92, eyeY - 0.025, eyeZ + 0.066], pupilDark, [0, 0, 0], [0.88, 1.16, 0.35]);
+      const glint = new THREE.Mesh(new THREE.SphereGeometry(0.022, 6, 4), glintMat);
+      glint.position.set(s * eyeSpread * 0.92 + 0.022, eyeY + 0.005, eyeZ + 0.09);
+      parent.add(glint);
+      // Thick dark brown curved floating eyebrow
+      this.add(parent, new THREE.CapsuleGeometry(0.036, 0.14, 6, 8), [s * 0.145, eyeY + 0.225, eyeZ - 0.015], browDark, [0, 0, Math.PI / 2 + s * -0.22], [1, 1, 0.68]);
+    }
+    // Iconic bulbous bright green-lime round nose
+    this.add(parent, new THREE.SphereGeometry(0.145, 14, 10), [0, 1.485, 0.425], limeGreen, [0, 0, 0], [1.06, 0.94, 0.98]);
+    // Confident warm sideways smile arc right beneath nose
+    const smile = new THREE.Mesh(new THREE.TorusGeometry(0.155, 0.022, 8, 16, Math.PI * 0.72), this.mat(browDark));
+    smile.position.set(0.04, 1.41, 0.355);
+    smile.rotation.set(0.15, 0.18, Math.PI + 0.55);
+    parent.add(smile);
+
+    // 4) Brown Explorer Backpack & Curved Shoulder Straps (tucked neatly under the cape!)
+    const pack = new THREE.Group();
+    pack.position.set(0, 1.24, -0.34);
+    pack.rotation.x = 0.08;
+    parent.add(pack);
+    this.add(pack, new THREE.BoxGeometry(0.56, 0.66, 0.28), [0, 0, 0], bootBrown);
+    this.add(pack, new THREE.SphereGeometry(0.28, 12, 8), [0, 0.26, -0.02], bootCuff, [0, 0, 0], [1.04, 0.52, 0.62]);
+    this.add(pack, new THREE.BoxGeometry(0.42, 0.28, 0.1), [0, -0.14, -0.15], bootSole);
+    for (const s of [-1, 1]) {
+      // Rounded shoulder strap looping over each side of the banana chest to the backpack
+      const strap = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.055, 8, 16, Math.PI * 1.15), this.mat(bootBrown));
+      strap.position.set(s * 0.34, 1.24, -0.02);
+      strap.rotation.set(0, Math.PI / 2 + s * 0.16, -0.2);
+      strap.scale.set(1.18, 1.25, 1);
+      parent.add(strap);
+    }
+
+    // 5) Yellow Curved Arms & Plump Cartoon Hands (tucked forward like gripping straps at rest)
+    const buildCartoonHand = (arm: THREE.Group, side: number) => {
+      this.add(arm, new THREE.CapsuleGeometry(0.082, 0.34, 6, 8), [side * 0.09, -0.2, 0.06], yellow, [0.35, 0, side * -0.35]);
+      // Forearm curving forward toward chest/straps
+      this.add(arm, new THREE.CapsuleGeometry(0.078, 0.24, 6, 8), [side * 0.12, -0.36, 0.22], yellow, [1.22, 0, side * 0.22]);
+      const hand = new THREE.Group();
+      hand.position.set(side * 0.05, -0.34, 0.36);
+      arm.add(hand);
+      this.add(hand, new THREE.SphereGeometry(0.115, 10, 8), [0, 0, 0], yellow, [0, 0, 0], [1.0, 0.95, 1.0]);
+      // Three plump curled knuckles + thumb
+      for (const fi of [-0.055, 0, 0.055]) {
+        this.add(hand, new THREE.SphereGeometry(0.046, 8, 6), [side * -0.04, fi, 0.085], yellowSoft);
+      }
+      this.add(hand, new THREE.SphereGeometry(0.044, 8, 6), [side * -0.075, 0.075, 0.02], yellowSoft);
+    };
+    this.armR = new THREE.Group();
+    this.armR.position.set(0.36, 1.38, -0.02);
+    parent.add(this.armR);
+    buildCartoonHand(this.armR, 1);
+
+    this.armL = new THREE.Group();
+    this.armL.position.set(-0.36, 1.38, -0.02);
+    parent.add(this.armL);
+    buildCartoonHand(this.armL, -1);
+
+    // 6) Slender Yellow Legs & Chunky Brown Explorer Boots (bottom resting on y = 0)
+    const buildExplorerBoot = (leg: THREE.Group) => {
+      // Yellow cylindrical leg descending from banana underside
+      this.add(leg, new THREE.CylinderGeometry(0.072, 0.068, 0.34, 10), [0, -0.15, 0], yellow);
+      // Rolled rounded cuff collar
+      const cuff = new THREE.Mesh(new THREE.TorusGeometry(0.138, 0.044, 8, 16), this.mat(bootCuff));
+      cuff.position.set(0, -0.29, 0.0);
+      cuff.rotation.x = Math.PI / 2;
+      leg.add(cuff);
+      // Boot ankle shaft
+      this.add(leg, new THREE.CylinderGeometry(0.132, 0.145, 0.24, 12), [0, -0.4, 0.0], bootBrown);
+      // Plump rounded explorer toe dome
+      this.add(leg, new THREE.SphereGeometry(0.162, 12, 10), [0, -0.47, 0.13], bootBrown, [0, 0, 0], [0.98, 0.72, 1.34]);
+      // Thick darker brown explorer sole resting flush on ground (y = -0.56 relative to pivot)
+      this.add(leg, new THREE.BoxGeometry(0.28, 0.075, 0.44), [0, -0.535, 0.1], bootSole);
+    };
 
     this.legR = new THREE.Group();
-    this.legR.position.set(0.06, 0.42, 0.02);
+    this.legR.position.set(0.18, 0.57, -0.04);
     parent.add(this.legR);
-    this.add(this.legR, new THREE.CapsuleGeometry(0.1, 0.18, 6, 8), [0, -0.18, 0], blue);
-    this.add(this.legR, new THREE.BoxGeometry(0.24, 0.15, 0.38), [0, -0.34, 0.07], red);
+    buildExplorerBoot(this.legR);
 
     this.legL = new THREE.Group();
-    this.legL.position.set(-0.3, 0.42, 0.02);
+    this.legL.position.set(-0.18, 0.57, -0.04);
     parent.add(this.legL);
-    this.add(this.legL, new THREE.CapsuleGeometry(0.1, 0.18, 6, 8), [0, -0.18, 0], blue);
-    this.add(this.legL, new THREE.BoxGeometry(0.24, 0.15, 0.38), [0, -0.34, 0.07], red);
+    buildExplorerBoot(this.legL);
   }
 
   private buildFaba(parent: THREE.Group): void {
