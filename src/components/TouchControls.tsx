@@ -1,24 +1,38 @@
 import React, { useEffect, useRef, useState } from 'react';
 
+export type TouchButtonKey = 'jump' | 'attack' | 'special' | 'shield' | 'grab';
+
 interface TouchControlsProps {
   onJoystick: (x: number, y: number) => void;
-  onButton: (key: 'jump' | 'attack' | 'special' | 'shield', pressed: boolean) => void;
+  onButton: (key: TouchButtonKey, pressed: boolean) => void;
 }
 
-const DEADZONE = 0.12;
+const DEADZONE = 0.1;
+
+function tapHaptic(): void {
+  try {
+    navigator.vibrate?.(10);
+  } catch {
+    // ignore on unsupported browsers
+  }
+}
 
 export const TouchControls: React.FC<TouchControlsProps> = ({ onJoystick, onButton }) => {
   const [visible, setVisible] = useState(false);
+  const [padMode, setPadMode] = useState<'stick' | 'dpad'>('stick');
   const [knobOffset, setKnobOffset] = useState({ x: 0, y: 0 });
+  const [dpadDir, setDpadDir] = useState({ x: 0, y: 0 });
   const [joyActive, setJoyActive] = useState(false);
   const [pressedMap, setPressedMap] = useState<Record<string, boolean>>({});
   const joyRef = useRef<HTMLDivElement>(null);
-  const joyPointerId = useRef<number | null>(null);
-  const btnPointers = useRef<Record<string, Set<number>>>({
+  const dpadRef = useRef<HTMLDivElement>(null);
+  const leftPointerId = useRef<number | null>(null);
+  const btnPointers = useRef<Record<TouchButtonKey, Set<number>>>({
     jump: new Set(),
     attack: new Set(),
     special: new Set(),
     shield: new Set(),
+    grab: new Set(),
   });
 
   useEffect(() => {
@@ -28,13 +42,14 @@ export const TouchControls: React.FC<TouchControlsProps> = ({ onJoystick, onButt
 
   if (!visible) return null;
 
+  // --- Analog Stick (Delta N64-style floating rim feel) ---
   const updateJoy = (clientX: number, clientY: number) => {
     const el = joyRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
     const cx = rect.left + rect.width * 0.5;
     const cy = rect.top + rect.height * 0.5;
-    const maxR = Math.min(rect.width, rect.height) * 0.36;
+    const maxR = Math.min(rect.width, rect.height) * 0.37;
     let dx = clientX - cx;
     let dy = clientY - cy;
     const len = Math.hypot(dx, dy);
@@ -54,156 +69,363 @@ export const TouchControls: React.FC<TouchControlsProps> = ({ onJoystick, onButt
     }
   };
 
-  const handleJoyDown = (e: React.PointerEvent) => {
+  // --- 8-Way Thumb-Sliding D-Pad (Delta GBA/SNES/N64 style) ---
+  const updateDpad = (clientX: number, clientY: number) => {
+    const el = dpadRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const cx = rect.left + rect.width * 0.5;
+    const cy = rect.top + rect.height * 0.5;
+    const nx = (clientX - cx) / (rect.width * 0.5);
+    const ny = (clientY - cy) / (rect.height * 0.5);
+    const mag = Math.hypot(nx, ny);
+    if (mag < 0.22) {
+      setDpadDir({ x: 0, y: 0 });
+      onJoystick(0, 0);
+      return;
+    }
+    const sx = Math.abs(nx) > 0.32 ? Math.sign(nx) : 0;
+    const sy = Math.abs(ny) > 0.36 ? Math.sign(ny) : 0;
+    const nLen = Math.hypot(sx, sy);
+    setDpadDir({ x: sx, y: sy });
+    if (nLen > 0) onJoystick(sx / nLen, sy / nLen);
+    else onJoystick(0, 0);
+  };
+
+  const handleLeftDown = (e: React.PointerEvent) => {
     e.stopPropagation();
-    if (joyPointerId.current !== null) return;
-    joyPointerId.current = e.pointerId;
+    if (leftPointerId.current !== null) return;
+    leftPointerId.current = e.pointerId;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     setJoyActive(true);
-    updateJoy(e.clientX, e.clientY);
+    tapHaptic();
+    if (padMode === 'stick') updateJoy(e.clientX, e.clientY);
+    else updateDpad(e.clientX, e.clientY);
   };
 
-  const handleJoyMove = (e: React.PointerEvent) => {
+  const handleLeftMove = (e: React.PointerEvent) => {
     e.stopPropagation();
-    if (e.pointerId !== joyPointerId.current) return;
-    updateJoy(e.clientX, e.clientY);
+    if (e.pointerId !== leftPointerId.current) return;
+    if (padMode === 'stick') updateJoy(e.clientX, e.clientY);
+    else updateDpad(e.clientX, e.clientY);
   };
 
-  const handleJoyUp = (e: React.PointerEvent) => {
+  const handleLeftUp = (e: React.PointerEvent) => {
     e.stopPropagation();
-    if (e.pointerId !== joyPointerId.current) return;
-    joyPointerId.current = null;
+    if (e.pointerId !== leftPointerId.current) return;
+    leftPointerId.current = null;
     setJoyActive(false);
     setKnobOffset({ x: 0, y: 0 });
+    setDpadDir({ x: 0, y: 0 });
     onJoystick(0, 0);
   };
 
-  const bindBtn = (key: 'jump' | 'attack' | 'special' | 'shield') => ({
+  const releaseBtn = (key: TouchButtonKey, pointerId: number) => {
+    btnPointers.current[key].delete(pointerId);
+    const isDown = btnPointers.current[key].size > 0;
+    setPressedMap((prev) => ({ ...prev, [key]: isDown }));
+    onButton(key, isDown);
+  };
+
+  const bindBtn = (key: TouchButtonKey) => ({
     onPointerDown: (e: React.PointerEvent) => {
       e.stopPropagation();
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      const wasDown = btnPointers.current[key].size > 0;
       btnPointers.current[key].add(e.pointerId);
-      const isDown = btnPointers.current[key].size > 0;
-      setPressedMap((prev) => ({ ...prev, [key]: isDown }));
-      onButton(key, isDown);
+      setPressedMap((prev) => ({ ...prev, [key]: true }));
+      if (!wasDown) tapHaptic();
+      onButton(key, true);
     },
     onPointerUp: (e: React.PointerEvent) => {
       e.stopPropagation();
-      btnPointers.current[key].delete(e.pointerId);
-      const isDown = btnPointers.current[key].size > 0;
-      setPressedMap((prev) => ({ ...prev, [key]: isDown }));
-      onButton(key, isDown);
+      releaseBtn(key, e.pointerId);
     },
     onPointerCancel: (e: React.PointerEvent) => {
       e.stopPropagation();
-      btnPointers.current[key].delete(e.pointerId);
-      const isDown = btnPointers.current[key].size > 0;
-      setPressedMap((prev) => ({ ...prev, [key]: isDown }));
-      onButton(key, isDown);
+      releaseBtn(key, e.pointerId);
     },
   });
 
-  const btnStyle = (bg: string, size: string, pressed: boolean): React.CSSProperties => ({
+  const deltaGlass: React.CSSProperties = {
+    background: 'linear-gradient(160deg, rgba(255,255,255,0.22) 0%, rgba(28,32,46,0.52) 100%)',
+    backdropFilter: 'blur(8px)',
+    WebkitBackdropFilter: 'blur(8px)',
+    boxShadow: 'inset 0 1px 1px rgba(255,255,255,0.35), inset 0 -2px 4px rgba(0,0,0,0.28), 0 6px 16px rgba(0,0,0,0.32)',
+  };
+
+  const faceBtnStyle = (
+    accent: string,
+    accentGlow: string,
+    size: string,
+    pressed: boolean,
+  ): React.CSSProperties => ({
     width: size,
     height: size,
     borderRadius: '50%',
-    background: bg,
-    border: `${pressed ? 4 : 3}px solid rgba(255,255,255,${pressed ? 0.95 : 0.7})`,
-    boxShadow: '0 6px 14px rgba(0,0,0,0.35)',
-    transform: pressed ? 'scale(1.07)' : 'scale(1)',
+    background: pressed
+      ? `radial-gradient(circle at 40% 35%, ${accent} 0%, ${accentGlow} 100%)`
+      : 'linear-gradient(165deg, rgba(255,255,255,0.24) 0%, rgba(24,28,40,0.56) 75%)',
+    backdropFilter: 'blur(8px)',
+    WebkitBackdropFilter: 'blur(8px)',
+    border: `2px solid ${pressed ? 'rgba(255,255,255,0.95)' : accent}`,
+    boxShadow: pressed
+      ? `0 0 16px ${accentGlow}, inset 0 2px 5px rgba(0,0,0,0.32)`
+      : 'inset 0 1px 2px rgba(255,255,255,0.38), inset 0 -2px 4px rgba(0,0,0,0.3), 0 5px 14px rgba(0,0,0,0.34)',
+    transform: pressed ? 'scale(0.92)' : 'scale(1)',
+    transition: 'transform 55ms ease, box-shadow 55ms ease, background 55ms ease',
     display: 'flex',
     flexDirection: 'column',
     alignItems: 'center',
     justifyContent: 'center',
-    color: '#fff',
-    fontWeight: 900,
-    fontSize: 'clamp(10px, 2.2vh, 14px)',
-    textShadow: '1px 1px 4px rgba(0,0,0,0.85)',
+    color: '#ffffff',
+    lineHeight: 1.05,
+    fontFamily: 'system-ui, -apple-system, sans-serif',
+    textShadow: '0 1px 3px rgba(0,0,0,0.85)',
     touchAction: 'none',
     userSelect: 'none',
     pointerEvents: 'auto',
+    padding: 0,
+    cursor: 'pointer',
   });
+
+  const bumperStyle = (pressed: boolean, align: 'left' | 'right'): React.CSSProperties => ({
+    ...deltaGlass,
+    borderRadius: align === 'left' ? '14px 28px 14px 28px' : '28px 14px 28px 14px',
+    border: `2px solid ${pressed ? 'rgba(255,255,255,0.95)' : 'rgba(255,255,255,0.45)'}`,
+    background: pressed
+      ? 'rgba(130, 175, 255, 0.62)'
+      : 'linear-gradient(175deg, rgba(255,255,255,0.22) 0%, rgba(24,28,42,0.5) 100%)',
+    color: '#f5f8ff',
+    padding: 'clamp(7px, 1.4vh, 11px) clamp(18px, 3.8vh, 30px)',
+    fontSize: 'clamp(12px, 2.2vh, 15px)',
+    fontWeight: 900,
+    letterSpacing: 0.6,
+    transform: pressed ? 'translateY(2px) scale(0.96)' : 'none',
+    transition: 'transform 50ms ease, background 50ms ease',
+    pointerEvents: 'auto',
+    touchAction: 'none',
+    userSelect: 'none',
+    cursor: 'pointer',
+    fontFamily: 'system-ui, -apple-system, sans-serif',
+    textShadow: '0 1px 3px rgba(0,0,0,0.8)',
+  });
+
+  const arrowActive = (dx: number, dy: number) =>
+    (dx !== 0 && dpadDir.x === dx) || (dy !== 0 && dpadDir.y === dy);
+
+  const btnSize = 'clamp(56px, 15.5vh, 84px)';
+  const clusterSize = 'clamp(162px, 42vh, 232px)';
 
   return (
     <div style={{ position: 'fixed', inset: 0, pointerEvents: 'none', zIndex: 30 }}>
-      {/* Virtual 360° Joystick */}
+      {/* Delta-style top shoulder bumpers (L = Escudo, R = Agarre) */}
       <div
-        ref={joyRef}
-        onPointerDown={handleJoyDown}
-        onPointerMove={handleJoyMove}
-        onPointerUp={handleJoyUp}
-        onPointerCancel={handleJoyUp}
         style={{
           position: 'fixed',
-          left: 'clamp(14px, 3.5vh, 34px)',
-          bottom: 'clamp(14px, 3.5vh, 34px)',
-          width: 'clamp(130px, 34vh, 220px)',
-          height: 'clamp(130px, 34vh, 220px)',
-          borderRadius: '50%',
-          background: 'rgba(13, 46, 115, 0.45)',
-          border: `4px solid rgba(255,255,255,${joyActive ? 0.85 : 0.55})`,
+          top: 'max(14px, env(safe-area-inset-top))',
+          left: 'max(14px, env(safe-area-inset-left))',
           display: 'flex',
           alignItems: 'center',
-          justifyContent: 'center',
-          pointerEvents: 'auto',
-          touchAction: 'none',
+          gap: 10,
+          pointerEvents: 'none',
         }}
       >
-        <div
-          style={{
-            width: '38%',
-            height: '38%',
-            borderRadius: '50%',
-            background: joyActive ? 'rgba(38, 115, 242, 0.9)' : 'rgba(51, 102, 204, 0.75)',
-            border: '3px solid rgba(255,255,255,0.9)',
-            transform: `translate(${knobOffset.x}px, ${knobOffset.y}px)`,
-            pointerEvents: 'none',
+        <button type="button" {...bindBtn('shield')} style={bumperStyle(!!pressedMap.shield, 'left')}>
+          L · ESCUDO
+        </button>
+        <button
+          type="button"
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            tapHaptic();
+            setPadMode((m) => (m === 'stick' ? 'dpad' : 'stick'));
           }}
-        />
+          style={{
+            ...deltaGlass,
+            borderRadius: 12,
+            border: '1.5px solid rgba(255,255,255,0.4)',
+            color: '#e6eeff',
+            padding: 'clamp(5px, 1vh, 8px) clamp(10px, 2vh, 14px)',
+            fontSize: 'clamp(10px, 1.8vh, 12px)',
+            fontWeight: 800,
+            pointerEvents: 'auto',
+            touchAction: 'none',
+            userSelect: 'none',
+            cursor: 'pointer',
+          }}
+        >
+          {padMode === 'stick' ? 'STICK' : 'CRUCETA'}
+        </button>
       </div>
 
-      {/* Right-side action buttons matching touch_button.gd */}
       <div
         style={{
           position: 'fixed',
-          right: 'clamp(14px, 3.5vh, 34px)',
-          bottom: 'clamp(14px, 3.5vh, 34px)',
-          display: 'grid',
-          gridTemplateColumns: 'auto auto',
-          gap: 'clamp(10px, 2.5vh, 20px)',
-          alignItems: 'end',
+          bottom: 'calc(max(14px, env(safe-area-inset-bottom)) + clamp(174px, 44vh, 246px))',
+          right: 'max(14px, env(safe-area-inset-right))',
+          pointerEvents: 'none',
         }}
       >
-        <button type="button" {...bindBtn('special')} style={btnStyle('rgba(140,51,191,0.58)', 'clamp(68px,19vh,118px)', !!pressedMap.special)}>
-          <svg width="36%" height="36%" viewBox="0 0 64 64">
-            <polygon points="32,4 40,24 60,32 40,40 32,60 24,40 4,32 24,24" fill="#ffe659" />
-            <circle cx="32" cy="32" r="8" fill="#ffffff" />
-          </svg>
-          <span>ESPECIAL</span>
+        <button type="button" {...bindBtn('grab')} style={bumperStyle(!!pressedMap.grab, 'right')}>
+          R · AGARRE
         </button>
-        <button type="button" {...bindBtn('shield')} style={btnStyle('rgba(31,97,217,0.58)', 'clamp(68px,19vh,118px)', !!pressedMap.shield)}>
-          <svg width="36%" height="36%" viewBox="0 0 64 64">
-            <polygon points="32,6 54,16 54,36 32,58 10,36 10,16" fill="#a6e0ff" />
-            <polygon points="32,14 46,21 46,34 32,50 18,34 18,21" fill="#1f61d9" />
-            <circle cx="32" cy="31" r="6" fill="#ffffff" />
-          </svg>
-          <span>ESCUDO</span>
-        </button>
-        <button type="button" {...bindBtn('attack')} style={btnStyle('rgba(217,77,31,0.58)', 'clamp(74px,21vh,128px)', !!pressedMap.attack)}>
-          <svg width="38%" height="38%" viewBox="0 0 64 64">
-            <polygon
-              points="32,4 39,20 55,14 46,28 60,36 43,40 44,57 32,45 20,57 21,40 4,36 18,28 9,14 25,20"
-              fill="#ffffff"
+      </div>
+
+      {/* Left Directional Area: Switchable Analog Stick or 8-Way D-Pad */}
+      <div
+        style={{
+          position: 'fixed',
+          left: 'max(16px, env(safe-area-inset-left))',
+          bottom: 'max(16px, env(safe-area-inset-bottom))',
+          width: 'clamp(138px, 36vh, 210px)',
+          height: 'clamp(138px, 36vh, 210px)',
+          pointerEvents: 'none',
+        }}
+      >
+        {padMode === 'stick' ? (
+          <div
+            ref={joyRef}
+            onPointerDown={handleLeftDown}
+            onPointerMove={handleLeftMove}
+            onPointerUp={handleLeftUp}
+            onPointerCancel={handleLeftUp}
+            style={{
+              ...deltaGlass,
+              width: '100%',
+              height: '100%',
+              borderRadius: '50%',
+              border: `2.5px solid rgba(255,255,255,${joyActive ? 0.85 : 0.48})`,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              position: 'relative',
+              pointerEvents: 'auto',
+              touchAction: 'none',
+            }}
+          >
+            <div
+              style={{
+                width: '38%',
+                height: '38%',
+                borderRadius: '50%',
+                background: joyActive
+                  ? 'radial-gradient(circle at 38% 32%, rgba(255,255,255,0.95), rgba(145,170,215,0.78) 70%)'
+                  : 'radial-gradient(circle at 38% 32%, rgba(235,242,255,0.82), rgba(105,124,160,0.62) 72%)',
+                border: '2px solid rgba(255,255,255,0.9)',
+                boxShadow: '0 4px 12px rgba(0,0,0,0.38)',
+                transform: `translate(${knobOffset.x}px, ${knobOffset.y}px)`,
+                transition: joyActive ? 'none' : 'transform 110ms cubic-bezier(0.2, 0.9, 0.3, 1.2)',
+                pointerEvents: 'none',
+              }}
             />
-            <circle cx="32" cy="32" r="9" fill="#d94d1f" />
-          </svg>
-          <span>GOLPE</span>
+          </div>
+        ) : (
+          <div
+            ref={dpadRef}
+            onPointerDown={handleLeftDown}
+            onPointerMove={handleLeftMove}
+            onPointerUp={handleLeftUp}
+            onPointerCancel={handleLeftUp}
+            style={{
+              width: '100%',
+              height: '100%',
+              position: 'relative',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              pointerEvents: 'auto',
+              touchAction: 'none',
+            }}
+          >
+            {/* Classic Delta-style frosted D-Pad cross */}
+            <svg width="96%" height="96%" viewBox="0 0 120 120" style={{ filter: 'drop-shadow(0 5px 12px rgba(0,0,0,0.38))' }}>
+              <path
+                d="M42,8 H78 A6,6 0 0 1 84,14 V36 H106 A6,6 0 0 1 112,42 V78 A6,6 0 0 1 106,84 H84 V106 A6,6 0 0 1 78,112 H42 A6,6 0 0 1 36,106 V84 H14 A6,6 0 0 1 8,78 V42 A6,6 0 0 1 14,36 H36 V14 A6,6 0 0 1 42,8 Z"
+                fill="rgba(34,38,52,0.62)"
+                stroke="rgba(255,255,255,0.48)"
+                strokeWidth="2.5"
+              />
+              {/* Directional active highlights */}
+              <polygon points="60,16 50,32 70,32" fill={arrowActive(0, -1) ? '#ffe04d' : 'rgba(255,255,255,0.55)'} />
+              <polygon points="60,104 50,88 70,88" fill={arrowActive(0, 1) ? '#ffe04d' : 'rgba(255,255,255,0.55)'} />
+              <polygon points="16,60 32,50 32,70" fill={arrowActive(-1, 0) ? '#ffe04d' : 'rgba(255,255,255,0.55)'} />
+              <polygon points="104,60 88,50 88,70" fill={arrowActive(1, 0) ? '#ffe04d' : 'rgba(255,255,255,0.55)'} />
+              <circle cx="60" cy="60" r="10" fill="rgba(18,22,34,0.6)" stroke="rgba(255,255,255,0.2)" strokeWidth="1.5" />
+            </svg>
+          </div>
+        )}
+      </div>
+
+      {/* Right Diamond Action Cluster (Delta-inspired A/B/X/Y layout) */}
+      <div
+        style={{
+          position: 'fixed',
+          right: 'max(16px, env(safe-area-inset-right))',
+          bottom: 'max(16px, env(safe-area-inset-bottom))',
+          width: clusterSize,
+          height: clusterSize,
+          pointerEvents: 'none',
+        }}
+      >
+        {/* Top (X): SALTO */}
+        <button
+          type="button"
+          {...bindBtn('jump')}
+          style={{
+            ...faceBtnStyle('rgba(92,224,136,0.9)', 'rgba(30,158,76,0.85)', btnSize, !!pressedMap.jump),
+            position: 'absolute',
+            top: 0,
+            left: '50%',
+            transform: `translateX(-50%) ${pressedMap.jump ? 'scale(0.92)' : 'scale(1)'}`,
+          }}
+        >
+          <span style={{ fontSize: 'clamp(10px, 2.2vh, 13px)', fontWeight: 900, letterSpacing: 0.4 }}>SALTO</span>
         </button>
-        <button type="button" {...bindBtn('jump')} style={btnStyle('rgba(26,158,77,0.58)', 'clamp(80px,23vh,138px)', !!pressedMap.jump)}>
-          <svg width="38%" height="38%" viewBox="0 0 64 64">
-            <polygon points="32,6 56,34 42,34 42,58 22,58 22,34 8,34" fill="#ffffff" />
-          </svg>
-          <span>SALTO</span>
+
+        {/* Left (Y): ESCUDO */}
+        <button
+          type="button"
+          {...bindBtn('shield')}
+          style={{
+            ...faceBtnStyle('rgba(105,178,255,0.9)', 'rgba(38,108,214,0.85)', btnSize, !!pressedMap.shield),
+            position: 'absolute',
+            left: 0,
+            top: '50%',
+            transform: `translateY(-50%) ${pressedMap.shield ? 'scale(0.92)' : 'scale(1)'}`,
+          }}
+        >
+          <span style={{ fontSize: 'clamp(10px, 2vh, 12px)', fontWeight: 900, letterSpacing: 0.3 }}>ESCUDO</span>
+        </button>
+
+        {/* Right (A): GOLPE */}
+        <button
+          type="button"
+          {...bindBtn('attack')}
+          style={{
+            ...faceBtnStyle('rgba(255,112,78,0.94)', 'rgba(219,58,34,0.9)', btnSize, !!pressedMap.attack),
+            position: 'absolute',
+            right: 0,
+            top: '50%',
+            transform: `translateY(-50%) ${pressedMap.attack ? 'scale(0.92)' : 'scale(1)'}`,
+          }}
+        >
+          <span style={{ fontSize: 'clamp(11px, 2.3vh, 14px)', fontWeight: 900, letterSpacing: 0.4 }}>GOLPE</span>
+        </button>
+
+        {/* Bottom (B): ESPECIAL */}
+        <button
+          type="button"
+          {...bindBtn('special')}
+          style={{
+            ...faceBtnStyle('rgba(196,120,255,0.92)', 'rgba(130,48,204,0.88)', btnSize, !!pressedMap.special),
+            position: 'absolute',
+            bottom: 0,
+            left: '50%',
+            transform: `translateX(-50%) ${pressedMap.special ? 'scale(0.92)' : 'scale(1)'}`,
+          }}
+        >
+          <span style={{ fontSize: 'clamp(9px, 1.85vh, 11px)', fontWeight: 900, letterSpacing: 0.2 }}>ESPECIAL</span>
         </button>
       </div>
     </div>

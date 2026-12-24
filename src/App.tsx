@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { TouchControls } from './components/TouchControls';
 import { GameEngine } from './game/engine';
 import { CHAR_NAMES, CHAR_ORDER, type FighterHudState, type GameSnapshot } from './game/types';
@@ -37,36 +38,126 @@ const outlineText: React.CSSProperties = {
   textShadow: '2px 2px 0 rgba(10,15,40,0.9), -2px -2px 0 rgba(10,15,40,0.9), 2px -2px 0 rgba(10,15,40,0.9), -2px 2px 0 rgba(10,15,40,0.9)',
 };
 
-const HudPanel: React.FC<{ fighter: FighterHudState; alignRight?: boolean }> = ({ fighter, alignRight }) => (
-  <div
-    style={{
-      ...hudBoxBase,
-      border: `3px solid ${fighter.accentHex}`,
-      textAlign: alignRight ? 'right' : 'left',
-    }}
-  >
-    <div style={{ fontSize: 'clamp(14px, 2vw, 22px)', fontWeight: 900, color: '#ffffff', ...outlineText }}>
-      {fighter.name}
-      {fighter.finalReady && (
-        <span style={{ color: '#ffe640', marginLeft: 10 }}>FINAL!</span>
-      )}
-    </div>
+function shieldBarColor(ratio: number): string {
+  if (ratio < 0.28) return '#ff4f42';
+  if (ratio < 0.5) return '#ffbf3b';
+  return '#66c2ff';
+}
+
+const HudPanel: React.FC<{ fighter: FighterHudState; alignRight?: boolean }> = ({ fighter, alignRight }) => {
+  const flash = fighter.hitFlash ?? 0;
+  const popScale = 1 + flash * 0.08;
+  const jitterX = flash > 0.15 ? Math.sin(flash * 42) * 5 * flash : 0;
+  return (
     <div
       style={{
-        fontSize: 'clamp(22px, 3vw, 34px)',
-        fontWeight: 900,
-        color: percentColor(fighter.percent),
-        lineHeight: 1.15,
-        ...outlineText,
+        ...hudBoxBase,
+        border: `3px solid ${flash > 0.2 ? '#ff664d' : fighter.accentHex}`,
+        background:
+          flash > 0.15
+            ? `rgba(${Math.round(13 + 120 * flash)}, 23, 56, 0.86)`
+            : 'rgba(13, 23, 56, 0.78)',
+        textAlign: alignRight ? 'right' : 'left',
+        transform: `translateX(${jitterX}px) scale(${popScale})`,
+        transition: 'transform 60ms ease, background 80ms ease',
       }}
     >
-      {fighter.percent}%
-      <span style={{ fontSize: 'clamp(13px, 1.8vw, 20px)', marginLeft: 14, color: '#f0f4ff' }}>
-        Vidas x{fighter.lives}
-      </span>
+      <div style={{ fontSize: 'clamp(14px, 2vw, 22px)', fontWeight: 900, color: '#ffffff', ...outlineText }}>
+        {fighter.name}
+        {fighter.finalReady && (
+          <span style={{ color: '#ffe640', marginLeft: 10 }}>FINAL!</span>
+        )}
+      </div>
+      <div
+        style={{
+          fontSize: 'clamp(22px, 3vw, 34px)',
+          fontWeight: 900,
+          color: percentColor(fighter.percent),
+          lineHeight: 1.15,
+          ...outlineText,
+        }}
+      >
+        {fighter.percent}%
+        <span style={{ fontSize: 'clamp(13px, 1.8vw, 20px)', marginLeft: 14, color: '#f0f4ff' }}>
+          Vidas x{fighter.lives}
+        </span>
+      </div>
+      <div
+        style={{
+          marginTop: 5,
+          height: 5,
+          width: '100%',
+          borderRadius: 99,
+          background: 'rgba(255,255,255,0.16)',
+          overflow: 'hidden',
+        }}
+      >
+        <div
+          style={{
+            height: '100%',
+            width: `${Math.round((fighter.shieldRatio ?? 1) * 100)}%`,
+            background: shieldBarColor(fighter.shieldRatio ?? 1),
+            marginLeft: alignRight ? 'auto' : 0,
+            transition: 'width 80ms linear, background 120ms ease',
+          }}
+        />
+      </div>
     </div>
-  </div>
-);
+  );
+};
+
+const OffscreenIndicator: React.FC<{ fighter: FighterHudState }> = ({ fighter }) => {
+  const off = fighter.offscreen;
+  if (!off || !off.visible) return null;
+  return (
+    <div
+      style={{
+        position: 'fixed',
+        left: `${off.xPct}%`,
+        top: `${off.yPct}%`,
+        transform: 'translate(-50%, -50%)',
+        zIndex: 24,
+        pointerEvents: 'none',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      <div
+        style={{
+          width: 44,
+          height: 44,
+          borderRadius: '50%',
+          background: 'rgba(12, 20, 48, 0.88)',
+          border: `3px solid ${fighter.accentHex}`,
+          boxShadow: '0 4px 14px rgba(0,0,0,0.45)',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          color: '#fff',
+          fontWeight: 900,
+          fontSize: 11,
+          lineHeight: 1.05,
+        }}
+      >
+        <span>{fighter.name.slice(0, 2).toUpperCase()}</span>
+        <span style={{ color: percentColor(fighter.percent), fontSize: 10 }}>{fighter.percent}%</span>
+      </div>
+      <div
+        style={{
+          position: 'absolute',
+          width: 0,
+          height: 0,
+          borderLeft: '7px solid transparent',
+          borderRight: '7px solid transparent',
+          borderBottom: `10px solid ${fighter.accentHex}`,
+          transform: `rotate(${off.angleDeg + 90}deg) translateY(-28px)`,
+        }}
+      />
+    </div>
+  );
+};
 
 export function App() {
   const mountRef = useRef<HTMLDivElement>(null);
@@ -88,6 +179,28 @@ export function App() {
     <div style={{ position: 'relative', width: '100vw', height: '100vh', overflow: 'hidden', background: '#73bff2' }}>
       <div ref={mountRef} style={{ position: 'absolute', inset: 0 }} />
 
+      {/* Brief KO / Final Smash screen flash */}
+      {snap && snap.screenFlash > 0.01 && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: '#fff7d6',
+            opacity: Math.min(0.65, snap.screenFlash * 0.72),
+            pointerEvents: 'none',
+            zIndex: 28,
+          }}
+        />
+      )}
+
+      {/* Off-screen fighter directional indicators */}
+      {snap && snap.state === 'fight' && (
+        <>
+          {snap.player && <OffscreenIndicator fighter={snap.player} />}
+          {snap.cpu && <OffscreenIndicator fighter={snap.cpu} />}
+        </>
+      )}
+
       {/* Top-right utility buttons (always accessible like main.gd) */}
       {snap && (
         <div style={{ position: 'fixed', top: 14, right: 14, display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 8, zIndex: 25 }}>
@@ -105,6 +218,7 @@ export function App() {
           >
             {snap.muted ? 'Sonido: OFF' : 'Sonido: ON'}
           </button>
+          {snap.state === 'menu' && <PWAInstallButton />}
           {snap.state === 'fight' && (
             <div style={{ color: 'rgba(255,255,255,0.88)', fontSize: 13, fontWeight: 700, ...outlineText }}>
               Arrastra: cámara · C: vista
@@ -147,6 +261,95 @@ export function App() {
               }}
             >
               {snap.levelLabel}
+            </div>
+          )}
+          {snap.demo && (
+            <div
+              style={{
+                position: 'fixed',
+                top: 'clamp(96px, 14vh, 118px)',
+                left: '50%',
+                transform: 'translateX(-50%)',
+                width: 'min(480px, 90vw)',
+                background: snap.demo.completedFlash ? 'rgba(22, 108, 56, 0.92)' : 'rgba(12, 22, 54, 0.88)',
+                border: `3px solid ${snap.demo.finished || snap.demo.completedFlash ? '#59e88c' : '#ffd940'}`,
+                borderRadius: 18,
+                padding: '10px 16px',
+                zIndex: 35,
+                boxShadow: '0 8px 24px rgba(0,0,0,0.42)',
+                fontFamily: 'system-ui, -apple-system, sans-serif',
+                transition: 'background 140ms ease, border-color 140ms ease',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+                <span style={{ color: '#ffe040', fontSize: 13, fontWeight: 900, letterSpacing: 0.5 }}>
+                  DEMO · PASO {snap.demo.finished ? snap.demo.totalSteps : snap.demo.stepIndex + 1}/{snap.demo.totalSteps}
+                </span>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  {!snap.demo.finished && (
+                    <button
+                      type="button"
+                      onClick={() => engineRef.current?.skipDemoStep()}
+                      style={{
+                        background: 'rgba(255,255,255,0.16)',
+                        color: '#fff',
+                        border: '1.5px solid rgba(255,255,255,0.45)',
+                        borderRadius: 8,
+                        padding: '3px 9px',
+                        fontSize: 11,
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Saltar
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.backToMenu()}
+                    style={{
+                      background: 'rgba(219, 64, 52, 0.72)',
+                      color: '#fff',
+                      border: '1.5px solid rgba(255,255,255,0.5)',
+                      borderRadius: 8,
+                      padding: '3px 9px',
+                      fontSize: 11,
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Menú
+                  </button>
+                </div>
+              </div>
+              <div style={{ color: '#fff', fontSize: 'clamp(15px, 2.3vw, 19px)', fontWeight: 900, marginTop: 4 }}>
+                {snap.demo.title}
+                <span style={{ color: '#7dffb2', fontSize: 13, marginLeft: 8 }}>{snap.demo.progress}</span>
+              </div>
+              <div style={{ color: '#e6f0ff', fontSize: 'clamp(12px, 1.8vw, 14px)', marginTop: 2 }}>
+                {snap.demo.instruction}
+              </div>
+              <div style={{ color: '#ffd966', fontSize: 'clamp(11px, 1.6vw, 13px)', fontWeight: 800, marginTop: 5 }}>
+                {snap.demo.controlsHint}
+              </div>
+              <div
+                style={{
+                  marginTop: 7,
+                  height: 5,
+                  borderRadius: 99,
+                  background: 'rgba(255,255,255,0.18)',
+                  overflow: 'hidden',
+                }}
+              >
+                <div
+                  style={{
+                    height: '100%',
+                    width: `${Math.round(((snap.demo.finished ? snap.demo.totalSteps : snap.demo.stepIndex) / snap.demo.totalSteps) * 100)}%`,
+                    background: '#59e88c',
+                    transition: 'width 200ms ease',
+                  }}
+                />
+              </div>
             </div>
           )}
         </>
@@ -261,13 +464,28 @@ export function App() {
                 : 'Elige luchador: rival al azar en su escenario'}
             </div>
 
-            <button
-              type="button"
-              onClick={() => engineRef.current?.toggleMode()}
-              style={{ ...menuBtnStyle, fontSize: 'clamp(16px, 2.2vw, 24px)', minWidth: 'min(480px, 85vw)' }}
-            >
-              {snap.gameMode === 'arcade' ? 'Modo: ARCADE por niveles' : 'Modo: combate suelto'}
-            </button>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, justifyContent: 'center', width: '100%' }}>
+              <button
+                type="button"
+                onClick={() => engineRef.current?.toggleMode()}
+                style={{ ...menuBtnStyle, fontSize: 'clamp(15px, 2.1vw, 22px)', minWidth: 'min(360px, 85vw)' }}
+              >
+                {snap.gameMode === 'arcade' ? 'Modo: ARCADE por niveles' : 'Modo: combate suelto'}
+              </button>
+              <button
+                type="button"
+                onClick={() => engineRef.current?.startDemo()}
+                style={{
+                  ...menuBtnStyle,
+                  background: 'rgba(24, 108, 64, 0.92)',
+                  borderColor: '#66f2a3',
+                  fontSize: 'clamp(15px, 2.1vw, 22px)',
+                  minWidth: 'min(260px, 85vw)',
+                }}
+              >
+                Demo: aprender controles
+              </button>
+            </div>
 
             <div
               style={{
@@ -305,9 +523,9 @@ export function App() {
                 ...outlineText,
               }}
             >
-              Joystick o WASD · Espacio salto · J golpe (mantén: smash) · K especial
+              Stick/Cruceta o WASD · Espacio salto · J golpe (mantén: smash) · K especial
               <br />
-              L escudo (con dirección: esquiva; con golpe: agarre) · Bola Smash = Final Smash · 3 vidas
+              L escudo (con dirección: esquiva) · U / R agarre · Bola Smash = Final Smash · 3 vidas
             </div>
           </div>
         </div>

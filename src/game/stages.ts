@@ -2,6 +2,17 @@ import * as THREE from 'three';
 import type { CharId, Platform } from './types';
 import { createLabelSprite, createNoiseTexture } from './textures';
 
+export interface AnimatedRef {
+  obj: THREE.Object3D;
+  baseX: number;
+  baseY: number;
+  baseZ: number;
+  baseRotZ: number;
+  phase: number;
+  speed: number;
+  amp: number;
+}
+
 export interface StageObjects {
   root: THREE.Group;
   clouds: THREE.Group[];
@@ -10,6 +21,15 @@ export interface StageObjects {
   sombreroNode: THREE.Group | null;
   dynamicPlatform: Platform | null;
   skyColor: number;
+  fogColor: number;
+  swayObjects: AnimatedRef[];
+  crowdBouncers: AnimatedRef[];
+  steamPuffs: AnimatedRef[];
+  bubbles: AnimatedRef[];
+  candleFlames: AnimatedRef[];
+  floatingMotes: AnimatedRef[];
+  banners: AnimatedRef[];
+  sunbeams: THREE.Mesh[];
 }
 
 function makeSeeded(seed: number): () => number {
@@ -20,13 +40,64 @@ function makeSeeded(seed: number): () => number {
   };
 }
 
+function createSkyDome(topHex: number, midHex: number, bottomHex: number): THREE.Mesh {
+  const canvas = document.createElement('canvas');
+  canvas.width = 32;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+  const grad = ctx.createLinearGradient(0, 0, 0, 256);
+  grad.addColorStop(0, '#' + topHex.toString(16).padStart(6, '0'));
+  grad.addColorStop(0.5, '#' + midHex.toString(16).padStart(6, '0'));
+  grad.addColorStop(1, '#' + bottomHex.toString(16).padStart(6, '0'));
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 32, 256);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const geo = new THREE.SphereGeometry(85, 24, 16);
+  const mat = new THREE.MeshBasicMaterial({ map: tex, side: THREE.BackSide, depthWrite: false, fog: false });
+  return new THREE.Mesh(geo, mat);
+}
+
 export function buildStage(stageId: CharId, basePlatforms: Platform[]): StageObjects {
   const root = new THREE.Group();
   const clouds: THREE.Group[] = [];
   const riverStrips: THREE.Mesh[] = [];
+  const swayObjects: AnimatedRef[] = [];
+  const crowdBouncers: AnimatedRef[] = [];
+  const steamPuffs: AnimatedRef[] = [];
+  const bubbles: AnimatedRef[] = [];
+  const candleFlames: AnimatedRef[] = [];
+  const floatingMotes: AnimatedRef[] = [];
+  const banners: AnimatedRef[] = [];
+  const sunbeams: THREE.Mesh[] = [];
   let ghostNode: THREE.Group | null = null;
   let sombreroNode: THREE.Group | null = null;
   let dynamicPlatform: Platform | null = null;
+
+  const skyGradients: Record<CharId, [number, number, number]> = {
+    banana: [0x2f8be6, 0x73c4f7, 0xdff5ff],
+    papita: [0x120a2c, 0x2f1d59, 0x5c367d],
+    faba: [0xc48b58, 0xeccca0, 0xfaefd9],
+    mexican: [0x4c4da3, 0xe87b4a, 0xffd07a],
+    sidra: [0x3b7d70, 0x8bc2a4, 0xdff0d8],
+  };
+  const skyColors: Record<CharId, number> = {
+    banana: 0x73bff2,
+    papita: 0x2b1e4d,
+    faba: 0xf2dfc2,
+    mexican: 0xeb8d54,
+    sidra: 0x8ec2a8,
+  };
+  const fogColors: Record<CharId, number> = {
+    banana: 0xaadfff,
+    papita: 0x352261,
+    faba: 0xf5e2c4,
+    mexican: 0xf5b178,
+    sidra: 0xbadec9,
+  };
+
+  const [topSky, midSky, botSky] = skyGradients[stageId];
+  root.add(createSkyDome(topSky, midSky, botSky));
 
   const matCache = new Map<number, THREE.MeshStandardMaterial>();
   const mat = (color: number, roughness = 0.8): THREE.MeshStandardMaterial => {
@@ -89,6 +160,46 @@ export function buildStage(stageId: CharId, basePlatforms: Platform[]): StageObj
     return mesh;
   };
 
+  const addMotes = (color: number, count: number, spreadX: number, minY: number, maxY: number, minZ: number, maxZ: number, seed: number) => {
+    const rng = makeSeeded(seed);
+    const moteMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.72, depthWrite: false });
+    const moteGeo = new THREE.SphereGeometry(0.11, 6, 4);
+    for (let i = 0; i < count; i++) {
+      const m = new THREE.Mesh(moteGeo, moteMat);
+      const bx = (rng() - 0.5) * spreadX;
+      const by = minY + rng() * (maxY - minY);
+      const bz = minZ + rng() * (maxZ - minZ);
+      m.position.set(bx, by, bz);
+      m.scale.setScalar(0.65 + rng() * 0.9);
+      root.add(m);
+      floatingMotes.push({
+        obj: m,
+        baseX: bx,
+        baseY: by,
+        baseZ: bz,
+        baseRotZ: 0,
+        phase: rng() * Math.PI * 2,
+        speed: 0.7 + rng() * 1.1,
+        amp: 0.35 + rng() * 0.55,
+      });
+    }
+  };
+
+  const addSunbeam = (pos: [number, number, number], rotZ: number, color: number, opacity: number, w = 2.8, h = 22) => {
+    const beamMat = new THREE.MeshBasicMaterial({
+      color,
+      transparent: true,
+      opacity,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const beam = new THREE.Mesh(new THREE.ConeGeometry(w, h, 8, 1, true), beamMat);
+    beam.position.set(pos[0], pos[1], pos[2]);
+    beam.rotation.z = rotZ;
+    root.add(beam);
+    sunbeams.push(beam);
+  };
+
   const buildBarrel = (parent: THREE.Object3D, base: [number, number, number]) => {
     addCyl(parent, 0.42, 0.42, 1.0, base, 0x946133, [0, 0, 0], 14);
     for (const dy of [-0.32, 0.32]) {
@@ -99,43 +210,53 @@ export function buildStage(stageId: CharId, basePlatforms: Platform[]): StageObj
     }
   };
 
-  const buildOrangeTree = (parent: THREE.Object3D, base: [number, number, number]) => {
-    addCyl(parent, 0.14, 0.22, 1.5, [base[0], base[1] + 0.75, base[2]], 0x734d2b, [0, 0, 0], 10);
-    addSphere(parent, 1.05, [base[0], base[1] + 2.05, base[2]], 0x389942, [1, 0.92, 1]);
+  const buildOrangeTree = (parent: THREE.Object3D, base: [number, number, number], fruitColor = 0xff8c1a) => {
+    const tree = new THREE.Group();
+    tree.position.set(base[0], base[1], base[2]);
+    parent.add(tree);
+    addCyl(tree, 0.14, 0.22, 1.5, [0, 0.75, 0], 0x734d2b, [0, 0, 0], 10);
+    const canopy = new THREE.Group();
+    canopy.position.set(0, 2.05, 0);
+    tree.add(canopy);
+    addSphere(canopy, 1.05, [0, 0, 0], 0x389942, [1, 0.92, 1]);
     const rand = makeSeeded(Math.floor(Math.abs(base[0] * 100) + 17));
     for (let i = 0; i < 5; i++) {
       const a = rand() * Math.PI * 2;
-      const y = 1.55 + rand() * 1.05;
-      addSphere(parent, 0.14, [base[0] + Math.cos(a) * 0.95, base[1] + y, base[2] + Math.sin(a) * 0.7 + 0.35], 0xff8c1a);
+      const y = -0.5 + rand() * 1.05;
+      addSphere(canopy, 0.14, [Math.cos(a) * 0.95, y, Math.sin(a) * 0.7 + 0.35], fruitColor);
     }
+    swayObjects.push({
+      obj: canopy,
+      baseX: 0,
+      baseY: 2.05,
+      baseZ: 0,
+      baseRotZ: 0,
+      phase: rand() * Math.PI * 2,
+      speed: 1.4,
+      amp: 0.045,
+    });
   };
 
   const buildPalm = (parent: THREE.Object3D, base: [number, number, number], lean: number) => {
-    let x = base[0];
-    let y = base[1];
-    const z = base[2];
+    const palm = new THREE.Group();
+    palm.position.set(base[0], base[1], base[2]);
+    parent.add(palm);
+    let x = 0;
+    let y = 0;
     for (let i = 0; i < 5; i++) {
       x += lean * 0.22;
       y += 0.95;
-      addCyl(
-        parent,
-        0.17 - i * 0.015,
-        0.2 - i * 0.015,
-        1.05,
-        [x, y, z],
-        0x85613d,
-        [0, 0, lean * -0.22],
-        9,
-      );
+      addCyl(palm, 0.17 - i * 0.015, 0.2 - i * 0.015, 1.05, [x, y, 0], 0x85613d, [0, 0, lean * -0.22], 9);
     }
-    const tx = x + lean * 0.25;
-    const ty = y + 0.55;
+    const crown = new THREE.Group();
+    crown.position.set(x + lean * 0.25, y + 0.55, 0);
+    palm.add(crown);
     for (let i = 0; i < 5; i++) {
       const a = (i / 5) * Math.PI * 2;
       const leaf = addSphere(
-        parent,
+        crown,
         1.15,
-        [tx + Math.cos(a) * 1.15, ty + 0.28 - Math.abs(Math.sin(a)) * 0.2, z + Math.sin(a) * 1.15],
+        [Math.cos(a) * 1.15, 0.28 - Math.abs(Math.sin(a)) * 0.2, Math.sin(a) * 1.15],
         0x299e3d,
         [1.5, 0.22, 0.55],
       );
@@ -143,16 +264,18 @@ export function buildStage(stageId: CharId, basePlatforms: Platform[]): StageObj
       leaf.rotation.z = Math.cos(a) * -0.45;
     }
     for (let i = 0; i < 3; i++) {
-      addSphere(parent, 0.22, [tx + Math.cos(i * 2.1) * 0.35, ty - 0.28, z + Math.sin(i * 2.1) * 0.35], 0x6b4d29);
+      addSphere(crown, 0.22, [Math.cos(i * 2.1) * 0.35, -0.28, Math.sin(i * 2.1) * 0.35], 0x6b4d29);
     }
-  };
-
-  const skyColors: Record<CharId, number> = {
-    banana: 0x73bff2,
-    papita: 0x2b1e4d,
-    faba: 0xf2dfc2,
-    mexican: 0x8cccf2,
-    sidra: 0x8ec2a8,
+    swayObjects.push({
+      obj: crown,
+      baseX: crown.position.x,
+      baseY: crown.position.y,
+      baseZ: 0,
+      baseRotZ: 0,
+      phase: base[0] * 0.4,
+      speed: 1.5,
+      amp: 0.065,
+    });
   };
 
   if (stageId === 'banana') {
@@ -164,6 +287,10 @@ export function buildStage(stageId: CharId, basePlatforms: Platform[]): StageObj
     const woodMat = new THREE.MeshStandardMaterial({ map: woodTex, roughness: 0.85 });
     const grass = 0x29942e;
     const rock = 0x736b7a;
+
+    addSunbeam([10, 9.5, -10], 0.46, 0xfff3c4, 0.09, 3.6, 26);
+    addSunbeam([2, 10.5, -13], 0.42, 0xfff3c4, 0.065, 2.8, 28);
+    addMotes(0xffe87a, 24, 34, 0.8, 9.5, -8, 3, 211);
 
     for (const side of [-1, 1]) {
       const bankX = side * 7.2;
@@ -193,7 +320,7 @@ export function buildStage(stageId: CharId, basePlatforms: Platform[]): StageObj
       buildOrangeTree(root, [bankX + side * 1.8, 0, -4.6]);
     }
 
-    // River with animated foam
+    // River with animated foam + waterfall mist
     const riverMat = new THREE.MeshStandardMaterial({
       color: 0x146be0,
       transparent: true,
@@ -204,14 +331,28 @@ export function buildStage(stageId: CharId, basePlatforms: Platform[]): StageObj
     });
     addBox(root, [4.6, 0.18, 30], [0, -1.55, 0], 0x1f80f2, [0, 0, 0], riverMat);
     const rand = makeSeeded(99);
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < 10; i++) {
       const strip = addBox(
         root,
-        [0.7 + rand() * 0.9, 0.06, 0.32],
-        [(rand() - 0.5) * 3.4, -1.42, -13 + i * 3.2],
+        [0.7 + rand() * 0.9, 0.06, 0.34],
+        [(rand() - 0.5) * 3.4, -1.42, -13 + i * 2.6],
         0xd9f5ff,
       );
       riverStrips.push(strip);
+    }
+    const mistMat = new THREE.MeshBasicMaterial({ color: 0xeaf8ff, transparent: true, opacity: 0.42, depthWrite: false });
+    for (let i = 0; i < 5; i++) {
+      const puff = addSphere(root, 0.75 + rand() * 0.4, [(rand() - 0.5) * 3.0, -1.0 + rand() * 0.6, -8.5 - rand() * 2], 0xeaf8ff, [1.3, 0.7, 0.9], mistMat);
+      steamPuffs.push({
+        obj: puff,
+        baseX: puff.position.x,
+        baseY: -1.1,
+        baseZ: puff.position.z,
+        baseRotZ: 0,
+        phase: rand() * Math.PI * 2,
+        speed: 0.8 + rand() * 0.5,
+        amp: 0.9,
+      });
     }
 
     // Center wooden platform
@@ -243,19 +384,10 @@ export function buildStage(stageId: CharId, basePlatforms: Platform[]): StageObj
       const a = rng() * Math.PI * 2;
       const rr = Math.sqrt(rng()) * 5.5;
       const col = new THREE.Color(0x339e33).lerp(new THREE.Color(0x8ce64d), rng()).getHex();
-      addCyl(
-        root,
-        0.008,
-        0.05,
-        0.22 + rng() * 0.22,
-        [side2 * 7.2 + Math.cos(a) * rr, 0.15, Math.sin(a) * rr * 0.8],
-        col,
-        [(rng() - 0.5) * 0.5, 0, (rng() - 0.5) * 0.6],
-        5,
-      );
+      addCyl(root, 0.008, 0.05, 0.22 + rng() * 0.22, [side2 * 7.2 + Math.cos(a) * rr, 0.15, Math.sin(a) * rr * 0.8], col, [(rng() - 0.5) * 0.5, 0, (rng() - 0.5) * 0.6], 5);
     }
     const flowerCols = [0xff738c, 0xffd94d, 0xf2f2ff, 0xbf80ff];
-    for (let i = 0; i < 14; i++) {
+    for (let i = 0; i < 16; i++) {
       const side3 = i % 2 === 0 ? -1 : 1;
       const a = rng() * Math.PI * 2;
       const rr = Math.sqrt(rng()) * 5.2;
@@ -276,18 +408,18 @@ export function buildStage(stageId: CharId, basePlatforms: Platform[]): StageObj
       addSphere(root, 1.6, [px, 2.9, pz], 0x298c3d, [1.3, 0.7, 1]);
     }
 
-    // Clouds & sun
+    // Clouds & glowing sun
     for (let i = 0; i < 6; i++) {
       const cloud = new THREE.Group();
-      cloud.position.set((rng() - 0.5) * 52, 8 + rng() * 6, -22 + rng() * 10);
+      cloud.position.set((rng() - 0.5) * 52, 8.5 + rng() * 6, -22 + rng() * 10);
       root.add(cloud);
       clouds.push(cloud);
       for (let j = 0; j < 3; j++) {
         addSphere(cloud, 0.9 + rng() * 0.8, [j * 1.25 - 1.8, (rng() - 0.5) * 0.55, 0], 0xffffff, [1.25, 0.62, 0.8]);
       }
     }
-    const sunMat = new THREE.MeshBasicMaterial({ color: 0xffd959 });
-    addSphere(root, 2.1, [19, 12.5, -26], 0xffd959, [1, 1, 1], sunMat);
+    addSphere(root, 2.3, [19, 12.8, -26], 0xffe478, [1, 1, 1], new THREE.MeshBasicMaterial({ color: 0xffe478 }));
+    addSphere(root, 3.6, [19, 12.8, -26.5], 0xffd959, [1, 1, 1], new THREE.MeshBasicMaterial({ color: 0xffd959, transparent: true, opacity: 0.25, depthWrite: false }));
 
     // Floating mini islands
     for (const pos of [
@@ -300,7 +432,7 @@ export function buildStage(stageId: CharId, basePlatforms: Platform[]): StageObj
       buildOrangeTree(root, [pos[0] + 0.4, pos[1] + 0.2, pos[2] - 0.3]);
     }
 
-    // Flags & floating crowd stands
+    // Fluttering flags & bouncing crowd stands
     const flagColors = [0xe63333, 0xffcc33, 0x338cf2, 0x4dcc59, 0xbf66f2];
     for (const side of [-1, 1]) {
       const poleX = side * 11.6;
@@ -309,7 +441,17 @@ export function buildStage(stageId: CharId, basePlatforms: Platform[]): StageObj
         const t = i / 8;
         const fx = poleX + (side * 2.0 - poleX) * t;
         const fy = 4.9 - Math.sin(t * Math.PI) * 0.85;
-        addBox(root, [0.62, 0.78, 0.05], [fx, fy, -7.5], flagColors[i % flagColors.length], [0, 0, side * 0.18]);
+        const flag = addBox(root, [0.62, 0.78, 0.05], [fx, fy, -7.5], flagColors[i % flagColors.length], [0, 0, side * 0.18]);
+        banners.push({
+          obj: flag,
+          baseX: fx,
+          baseY: fy,
+          baseZ: -7.5,
+          baseRotZ: side * 0.18,
+          phase: i * 0.65 + (side > 0 ? 1.2 : 0),
+          speed: 3.1,
+          amp: 0.14,
+        });
       }
     }
     const crowdRng = makeSeeded(777);
@@ -325,8 +467,21 @@ export function buildStage(stageId: CharId, basePlatforms: Platform[]): StageObj
           const cx = stand[0] - 3.2 + i * 0.88;
           const cy = stand[1] + 0.62 + row * 0.85;
           const cz = stand[2] + 0.45 - row * 0.5;
-          addSphere(root, 0.27, [cx, cy, cz], flagColors[Math.floor(crowdRng() * flagColors.length)], [1, 1.15, 0.9]);
-          addSphere(root, 0.17, [cx, cy + 0.42, cz], 0xf5cc9e);
+          const spec = new THREE.Group();
+          spec.position.set(cx, cy, cz);
+          root.add(spec);
+          addSphere(spec, 0.27, [0, 0, 0], flagColors[Math.floor(crowdRng() * flagColors.length)], [1, 1.15, 0.9]);
+          addSphere(spec, 0.17, [0, 0.42, 0], 0xf5cc9e);
+          crowdBouncers.push({
+            obj: spec,
+            baseX: cx,
+            baseY: cy,
+            baseZ: cz,
+            baseRotZ: 0,
+            phase: crowdRng() * Math.PI * 2,
+            speed: 4.0 + crowdRng() * 2.5,
+            amp: 0.12 + crowdRng() * 0.1,
+          });
         }
       }
     }
@@ -353,11 +508,12 @@ export function buildStage(stageId: CharId, basePlatforms: Platform[]): StageObj
     const themes: Record<Exclude<CharId, 'banana'>, { top: number; side: number; center: number; plat: number; wall: number }> = {
       papita: { top: 0x6b4d8c, side: 0x4d336b, center: 0xb81f2e, plat: 0x805733, wall: 0x3d2961 },
       faba: { top: 0xd99e66, side: 0x9e6642, center: 0x40404d, plat: 0x8c613d, wall: 0xebd9b8 },
-      mexican: { top: 0xf0c273, side: 0xcc9452, center: 0x9e6b3d, plat: 0xb37a47, wall: 0x8cccf2 },
-      sidra: { top: 0x8c6642, side: 0x6b4d30, center: 0x7a5733, plat: 0x997047, wall: 0x9e9994 },
+      mexican: { top: 0xf0c273, side: 0xcc9452, center: 0x9e6b3d, plat: 0xb37a47, wall: 0xeb925b },
+      sidra: { top: 0x8c6642, side: 0x6b4d30, center: 0x7a5733, plat: 0x997047, wall: 0x8a877d },
     };
     const th = themes[stageId];
-    addBox(root, [38, 17, 0.6], [0, 4.5, -9.5], th.wall);
+    const wallMat = new THREE.MeshStandardMaterial({ color: th.wall, roughness: 0.92 });
+    addBox(root, [38, 17, 0.6], [0, 4.5, -9.5], th.wall, [0, 0, 0], wallMat);
     addBox(root, [44, 0.4, 26], [0, -3.6, -2], th.side);
 
     for (const side of [-1, 1]) {
@@ -374,9 +530,15 @@ export function buildStage(stageId: CharId, basePlatforms: Platform[]): StageObj
     }
 
     if (stageId === 'faba') {
-      // Giant fabada pot
+      // Giant steaming fabada pot
       addCyl(root, 3.5, 3.1, 1.5, [0, -1.65, 0], 0x383847, [0, 0, 0], 20);
-      addCyl(root, 3.35, 3.35, 0.22, [0, -0.98, 0], 0xe08033, [0, 0, 0], 20);
+      const brothMat = new THREE.MeshStandardMaterial({
+        color: 0xe07428,
+        emissive: 0xbf4d14,
+        emissiveIntensity: 0.25,
+        roughness: 0.35,
+      });
+      addCyl(root, 3.35, 3.35, 0.22, [0, -0.98, 0], 0xe08033, [0, 0, 0], 20, brothMat);
       for (const sx of [-1, 1]) {
         const handle = new THREE.Mesh(new THREE.TorusGeometry(0.5, 0.08, 6, 16), mat(0x4d4d5c));
         handle.position.set(sx * 3.6, -1.3, 0);
@@ -385,14 +547,42 @@ export function buildStage(stageId: CharId, basePlatforms: Platform[]): StageObj
       }
       for (let i = 0; i < 10; i++) {
         const a = (i / 10) * Math.PI * 2;
-        addSphere(
-          root,
-          0.3,
-          [Math.cos(a) * 2.4, -0.82, Math.sin(a) * 1.9],
-          i % 3 !== 0 ? 0xf0dea8 : 0xd13d24,
-          [1, 0.55, 0.85],
-        );
+        addSphere(root, 0.3, [Math.cos(a) * 2.4, -0.82, Math.sin(a) * 1.9], i % 3 !== 0 ? 0xf0dea8 : 0xd13d24, [1, 0.55, 0.85]);
       }
+      // Simmering broth bubbles
+      const bRng = makeSeeded(305);
+      const bubbleMat = new THREE.MeshBasicMaterial({ color: 0xffd199, transparent: true, opacity: 0.7 });
+      for (let i = 0; i < 9; i++) {
+        const b = addSphere(root, 0.14 + bRng() * 0.1, [(bRng() - 0.5) * 4.4, -0.84, (bRng() - 0.5) * 2.6], 0xffd199, [1, 0.6, 1], bubbleMat);
+        bubbles.push({
+          obj: b,
+          baseX: b.position.x,
+          baseY: -0.86,
+          baseZ: b.position.z,
+          baseRotZ: 0,
+          phase: bRng() * Math.PI * 2,
+          speed: 2.2 + bRng() * 1.8,
+          amp: 0.18,
+        });
+      }
+      // Warm steam plumes
+      const steamMat = new THREE.MeshBasicMaterial({ color: 0xfff8eb, transparent: true, opacity: 0.42, depthWrite: false });
+      for (let i = 0; i < 10; i++) {
+        const sx = (bRng() - 0.5) * 3.8;
+        const sz = (bRng() - 0.5) * 2.2 - 0.5;
+        const puff = addSphere(root, 0.48 + bRng() * 0.3, [sx, 0.4 + i * 0.45, sz], 0xfff8eb, [1.2, 0.75, 0.9], steamMat);
+        steamPuffs.push({
+          obj: puff,
+          baseX: sx,
+          baseY: -0.2,
+          baseZ: sz,
+          baseRotZ: 0,
+          phase: bRng() * Math.PI * 2,
+          speed: 0.9 + bRng() * 0.6,
+          amp: 3.4,
+        });
+      }
+      addMotes(0xffe1a8, 22, 28, 1.0, 9.5, -7, 3, 412);
     } else {
       for (let i = 0; i < 7; i++) {
         addBox(root, [0.92, 0.22, 5.6], [-2.85 + i * 0.95, -1.02, 0], th.center);
@@ -420,7 +610,7 @@ export function buildStage(stageId: CharId, basePlatforms: Platform[]): StageObj
         root.add(cloud);
         clouds.push(cloud);
         for (let j = 0; j < 3; j++) {
-          addSphere(cloud, 1.2, [j * 1.3 - 1.3, 0, 0], 0xffffff, [1.25, 0.6, 0.8]);
+          addSphere(cloud, 1.2, [j * 1.3 - 1.3, 0, 0], stageId === 'mexican' ? 0xffdfc2 : 0xffffff, [1.25, 0.6, 0.8]);
         }
       }
     }
@@ -428,11 +618,32 @@ export function buildStage(stageId: CharId, basePlatforms: Platform[]): StageObj
     if (stageId === 'papita') {
       const gold = 0xd9a640;
       const portraitCols = [0x5980cc, 0xcc6659, 0x66bf73, 0xbf99e6, 0xe6bf59];
+      addSunbeam([-6, 8.5, -7.2], -0.25, 0xbfd4ff, 0.08, 3.0, 20);
+      addSunbeam([6, 8.5, -7.2], 0.25, 0xbfd4ff, 0.08, 3.0, 20);
+      addMotes(0xaad9ff, 26, 30, 0.8, 10.5, -7.5, 2.5, 619);
+
       for (let i = 0; i < 5; i++) {
         const x = -12 + i * 6;
-        addBox(root, [2.4, 3.2, 0.18], [x, 6.4, -9.1], gold);
-        addBox(root, [2.0, 2.8, 0.2], [x, 6.4, -9.05], portraitCols[i]);
-        addSphere(root, 0.42, [x, 6.9, -8.9], 0xf2d9b3);
+        const pGroup = new THREE.Group();
+        pGroup.position.set(x, 6.4, -9.05);
+        root.add(pGroup);
+        addBox(pGroup, [2.4, 3.2, 0.18], [0, 0, -0.05], gold);
+        addBox(pGroup, [2.0, 2.8, 0.2], [0, 0, 0], portraitCols[i]);
+        addSphere(pGroup, 0.42, [0, 0.5, 0.15], 0xf2d9b3);
+        // Glowing ghost eyes inside portrait
+        for (const ex of [-0.15, 0.15]) {
+          addSphere(pGroup, 0.06, [ex, 0.56, 0.52], 0xffe46b, [1, 1, 1], new THREE.MeshBasicMaterial({ color: 0xffe46b }));
+        }
+        swayObjects.push({
+          obj: pGroup,
+          baseX: x,
+          baseY: 6.4,
+          baseZ: -9.05,
+          baseRotZ: 0,
+          phase: i * 1.1,
+          speed: 0.9,
+          amp: 0.035,
+        });
       }
       for (const sx of [-13.5, -4.5, 4.5, 13.5]) {
         addCyl(root, 0.42, 0.5, 11, [sx, 2.2, -7.6], 0xe0d6c7, [0, 0, 0], 12);
@@ -443,19 +654,44 @@ export function buildStage(stageId: CharId, basePlatforms: Platform[]): StageObj
           addBox(root, [2.6, 0.32, 1.1], [side * (11.5 - i * 0.55), 0.2 + i * 0.55, -6.2], 0x805733);
         }
       }
-      // Chandelier
-      addCyl(root, 0.06, 0.06, 3, [0, 11, -4.5], 0x33333d, [0, 0, 0], 8);
+      // Flickering Chandelier
+      const chandelier = new THREE.Group();
+      chandelier.position.set(0, 9.4, -4.5);
+      root.add(chandelier);
+      addCyl(chandelier, 0.06, 0.06, 3, [0, 1.6, 0], 0x33333d, [0, 0, 0], 8);
       const ring = new THREE.Mesh(new THREE.TorusGeometry(1.62, 0.14, 6, 24), mat(gold));
-      ring.position.set(0, 9.4, -4.5);
       ring.rotation.x = Math.PI / 2;
-      root.add(ring);
+      chandelier.add(ring);
       const candleMat = new THREE.MeshBasicMaterial({ color: 0xffd973 });
       for (let i = 0; i < 8; i++) {
         const a = (i / 8) * Math.PI * 2;
-        addSphere(root, 0.17, [Math.cos(a) * 1.62, 9.75, -4.5 + Math.sin(a) * 1.62], 0xffd973, [1, 1, 1], candleMat);
+        const fx = Math.cos(a) * 1.62;
+        const fz = Math.sin(a) * 1.62;
+        addCyl(chandelier, 0.07, 0.07, 0.35, [fx, 0.2, fz], 0xf5ecd8, [0, 0, 0], 8);
+        const flame = addSphere(chandelier, 0.16, [fx, 0.45, fz], 0xffd973, [0.85, 1.35, 0.85], candleMat);
+        candleFlames.push({
+          obj: flame,
+          baseX: fx,
+          baseY: 0.45,
+          baseZ: fz,
+          baseRotZ: 0,
+          phase: i * 0.9,
+          speed: 9.0 + (i % 3) * 2.5,
+          amp: 0.18,
+        });
       }
+      swayObjects.push({
+        obj: chandelier,
+        baseX: 0,
+        baseY: 9.4,
+        baseZ: -4.5,
+        baseRotZ: 0,
+        phase: 0.3,
+        speed: 0.85,
+        amp: 0.04,
+      });
 
-      // Mansion ghost hazard
+      // Mansion ghost hazard with glowing aura
       ghostNode = new THREE.Group();
       ghostNode.position.set(-14, 2.3, -0.6);
       root.add(ghostNode);
@@ -463,13 +699,14 @@ export function buildStage(stageId: CharId, basePlatforms: Platform[]): StageObj
         color: 0xebf5ff,
         transparent: true,
         opacity: 0.82,
-        emissive: 0x99bfff,
-        emissiveIntensity: 0.55,
+        emissive: 0x8bb8ff,
+        emissiveIntensity: 0.65,
       });
       addSphere(ghostNode, 0.85, [0, 0, 0], 0xebf5ff, [1, 1.12, 0.9], gm);
       addCyl(ghostNode, 0.8, 0.18, 1.2, [0, -1.15, 0], 0xebf5ff, [0, 0, 0], 12, gm);
       for (const ex of [-0.3, 0.3]) {
         addSphere(ghostNode, 0.13, [ex, 0.18, 0.72], 0x141a40);
+        addSphere(ghostNode, 0.05, [ex, 0.21, 0.83], 0xa6e8ff, [1, 1, 1], new THREE.MeshBasicMaterial({ color: 0xa6e8ff }));
       }
       addSphere(ghostNode, 0.16, [0, -0.28, 0.74], 0x141a40, [0.8, 1.2, 0.5]);
     } else if (stageId === 'faba') {
@@ -482,8 +719,21 @@ export function buildStage(stageId: CharId, basePlatforms: Platform[]): StageObj
       }
       for (let i = 0; i < 4; i++) {
         const x = -10.5 + i * 7;
-        addCyl(root, 0.05, 0.05, 1.4, [x, 9.6, -8.6], 0x4d4d57, [0, 0, 0], 8);
-        addCyl(root, 0.85, 0.85, 0.14, [x, 8.7, -8.6], 0x40404d, [Math.PI / 2, 0, 0], 16);
+        const hanger = new THREE.Group();
+        hanger.position.set(x, 10.3, -8.6);
+        root.add(hanger);
+        addCyl(hanger, 0.05, 0.05, 1.4, [0, -0.7, 0], 0x4d4d57, [0, 0, 0], 8);
+        addCyl(hanger, 0.85, 0.85, 0.14, [0, -1.6, 0], 0x40404d, [Math.PI / 2, 0, 0], 16);
+        swayObjects.push({
+          obj: hanger,
+          baseX: x,
+          baseY: 10.3,
+          baseZ: -8.6,
+          baseRotZ: 0,
+          phase: i * 1.4,
+          speed: 1.2,
+          amp: 0.05,
+        });
       }
       for (const side of [-1, 1]) {
         for (let i = 0; i < 5; i++) {
@@ -491,11 +741,12 @@ export function buildStage(stageId: CharId, basePlatforms: Platform[]): StageObj
         }
         buildBarrel(root, [side * 11.8, 0.5, 3.6]);
       }
-      for (let i = 0; i < 6; i++) {
-        addSphere(root, 0.55, [-1.8 + i * 0.72, 0.6 + (i % 3) * 0.55, -1.6], 0xffffff, [1.2, 0.7, 0.9]);
-      }
     } else if (stageId === 'mexican') {
-      addSphere(root, 2.0, [15, 11, -14], 0xffd959, [1, 1, 1], new THREE.MeshBasicMaterial({ color: 0xffd959 }));
+      // Sunset glowing sun
+      addSphere(root, 2.3, [15, 10.2, -14], 0xffdf6b, [1, 1, 1], new THREE.MeshBasicMaterial({ color: 0xffdf6b }));
+      addSphere(root, 3.8, [15, 10.2, -14.5], 0xff8c42, [1, 1, 1], new THREE.MeshBasicMaterial({ color: 0xff8c42, transparent: true, opacity: 0.28, depthWrite: false }));
+      addMotes(0xffd28a, 24, 34, 0.6, 8.5, -7, 3, 525);
+
       for (const pos of [
         [-12.5, 0, -4.5],
         [12.5, 0, -4.0],
@@ -514,10 +765,38 @@ export function buildStage(stageId: CharId, basePlatforms: Platform[]): StageObj
       for (let i = 0; i < 8; i++) {
         addBox(root, [1.7, 0.14, 3.2], [-6 + i * 1.72, 7.6, -6.4], i % 2 === 0 ? 0xe0332e : 0xf7f2e6, [0.28, 0, 0]);
       }
+      // Swaying papel picado banners
       const flagColors = [0xeb4d8c, 0xffcc33, 0x33bfe6, 0x59d966, 0xf28026];
       for (let i = 0; i < 11; i++) {
         const t = i / 10;
-        addBox(root, [0.85, 1.05, 0.05], [-13 + t * 26, 9.3 - Math.sin(t * Math.PI) * 1.1, -7.2], flagColors[i % flagColors.length]);
+        const bx = -13 + t * 26;
+        const by = 9.3 - Math.sin(t * Math.PI) * 1.1;
+        const flag = addBox(root, [0.88, 1.08, 0.05], [bx, by, -7.2], flagColors[i % flagColors.length]);
+        banners.push({
+          obj: flag,
+          baseX: bx,
+          baseY: by,
+          baseZ: -7.2,
+          baseRotZ: 0,
+          phase: i * 0.55,
+          speed: 2.8,
+          amp: 0.16,
+        });
+      }
+      // Festive glowing lanterns
+      const lanternMat = new THREE.MeshBasicMaterial({ color: 0xffd166 });
+      for (const lx of [-10, -5, 5, 10]) {
+        const lantern = addSphere(root, 0.34, [lx, 8.2, -6.7], 0xffd166, [0.95, 1.2, 0.95], lanternMat);
+        candleFlames.push({
+          obj: lantern,
+          baseX: lx,
+          baseY: 8.2,
+          baseZ: -6.7,
+          baseRotZ: 0,
+          phase: lx * 0.3,
+          speed: 4.5,
+          amp: 0.09,
+        });
       }
 
       // Moving sombrero platform
@@ -529,6 +808,9 @@ export function buildStage(stageId: CharId, basePlatforms: Platform[]): StageObj
       addCyl(sombreroNode, 1.36, 1.42, 0.32, [0, 0.28, 0], 0xd92e29, [0, 0, 0], 16);
       dynamicPlatform = { centerX: 0, centerZ: 0, radius: 2.55, top: 5.15 };
     } else if (stageId === 'sidra') {
+      addSunbeam([-7, 9.2, -7.8], -0.3, 0xfff0b8, 0.075, 2.8, 22);
+      addMotes(0xffe985, 24, 30, 0.6, 8.8, -7, 3, 731);
+
       for (const side of [-1, 1]) {
         for (let i = 0; i < 3; i++) {
           const bx = side * (10.5 + i * 1.9);
@@ -540,16 +822,39 @@ export function buildStage(stageId: CharId, basePlatforms: Platform[]): StageObj
             root.add(band);
           }
         }
-        buildOrangeTree(root, [side * 12.2, 0, 3.4]);
+        buildOrangeTree(root, [side * 12.2, 0, 3.4], 0xd92e26);
         buildBarrel(root, [side * 11.4, 0.5, 4.4]);
       }
+      const bottleMat = new THREE.MeshStandardMaterial({
+        color: 0x22783c,
+        roughness: 0.2,
+        metalness: 0.15,
+        emissive: 0x0c381a,
+        emissiveIntensity: 0.35,
+      });
       for (let i = 0; i < 9; i++) {
         const x = -8 + i * 2;
-        addCyl(root, 0.34, 0.38, 1.7, [x, 4.6, -8.4], 0x216b38, [0, 0, 0], 12);
-        addCyl(root, 0.13, 0.3, 0.8, [x, 5.85, -8.4], 0x216b38, [0, 0, 0], 12);
+        addCyl(root, 0.34, 0.38, 1.7, [x, 4.6, -8.4], 0x216b38, [0, 0, 0], 12, bottleMat);
+        addCyl(root, 0.13, 0.3, 0.8, [x, 5.85, -8.4], 0x216b38, [0, 0, 0], 12, bottleMat);
         addBox(root, [0.5, 0.6, 0.06], [x, 4.55, -8.0], 0xf5e8c2);
       }
       addBox(root, [19, 0.35, 1.0], [0, 3.65, -8.4], 0x7a5733);
+      // Warm hanging ciderhouse bulbs
+      const bulbMat = new THREE.MeshBasicMaterial({ color: 0xffdf80 });
+      for (let i = 0; i < 5; i++) {
+        const lx = -10 + i * 5;
+        const bulb = addSphere(root, 0.26, [lx, 8.6, -7.2], 0xffdf80, [1, 1.15, 1], bulbMat);
+        candleFlames.push({
+          obj: bulb,
+          baseX: lx,
+          baseY: 8.6,
+          baseZ: -7.2,
+          baseRotZ: 0,
+          phase: i * 1.2,
+          speed: 3.8,
+          amp: 0.08,
+        });
+      }
       for (let i = 0; i < 8; i++) {
         const side2 = i % 2 === 0 ? -1 : 1;
         addSphere(root, 0.24, [side2 * (5 + (i % 4) * 1.7), 0.22, 3.4 - (i % 3)], 0xd92e26);
@@ -562,7 +867,7 @@ export function buildStage(stageId: CharId, basePlatforms: Platform[]): StageObj
     banana: [0x8ccc9e, 0x4da66b, 0x247a47],
     papita: [0x6b5c9e, 0x4d3d80, 0x2e215c],
     faba: [0xfad99e, 0xebb373, 0xcc854d],
-    mexican: [0xfab873, 0xeb854d, 0xbf5c33],
+    mexican: [0xfab873, 0xe87b45, 0xa8432a],
     sidra: [0x9ed1a8, 0x6bad7a, 0x3d8557],
   };
   const pal = palettes[stageId];
@@ -586,5 +891,14 @@ export function buildStage(stageId: CharId, basePlatforms: Platform[]): StageObj
     sombreroNode,
     dynamicPlatform,
     skyColor: skyColors[stageId],
+    fogColor: fogColors[stageId],
+    swayObjects,
+    crowdBouncers,
+    steamPuffs,
+    bubbles,
+    candleFlames,
+    floatingMotes,
+    banners,
+    sunbeams,
   };
 }

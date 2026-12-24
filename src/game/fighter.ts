@@ -10,11 +10,15 @@ import {
 } from './types';
 import { createLabelSprite, createTextPlane, extrudeProfile, roundedTaperProfile } from './textures';
 
-const GRAVITY = 32.0;
-const MOVE_SPEED = 8.4;
-const JUMP_VEL = 13.5;
-const DOUBLE_JUMP_VEL = 12.0;
-const MAX_FALL = 22.0;
+const GRAVITY = 33.5;
+const MOVE_SPEED = 9.5;
+const DASH_SPEED = 12.2;
+const AIR_MAX_SPEED = 8.1;
+const JUMP_VEL = 13.8;
+const DOUBLE_JUMP_VEL = 12.3;
+const MAX_FALL = 23.0;
+const JUMP_SQUAT_TIME = 0.048;
+const COYOTE_TIME = 0.085;
 
 function moveToward(cur: number, target: number, maxDelta: number): number {
   if (Math.abs(target - cur) <= maxDelta) return target;
@@ -136,6 +140,15 @@ export class Fighter implements FighterLike {
   private jumpHeldPrev = false;
   private canJumpCut = false;
   private fastFalling = false;
+  private fastFallSparkDone = false;
+  private jumpSquatTimer = 0;
+  private jumpSquatGrounded = true;
+  private coyoteTimer = 0;
+  private dashTimer = 0;
+  private dashCooldown = 0;
+  private lastMoveSign = 0;
+  private diInput = new THREE.Vector2(0, 0);
+  public lastLaunchDir = new THREE.Vector2(1, 0.4);
   private ledgeUsed = false;
   private ledgePoint = new THREE.Vector3();
   private ledgeCenter = new THREE.Vector3();
@@ -153,6 +166,7 @@ export class Fighter implements FighterLike {
   private pendingDamage = 7;
   private pendingKnock = 1;
   private pendingReach = 2;
+  private pendingAngle = 36;
   private recoil = 0;
   private recoilDir = new THREE.Vector3();
   private prevHvel = new THREE.Vector3();
@@ -173,6 +187,10 @@ export class Fighter implements FighterLike {
   private attackKind = 'punch';
   private attackDur = 0.34;
   private specialAnim = 0;
+
+  public get hitFlash(): number {
+    return clamp(this.flash / 0.18, 0, 1);
+  }
 
   private model = new THREE.Group();
   private bodyRoot = new THREE.Group();
@@ -243,6 +261,13 @@ export class Fighter implements FighterLike {
     this.heldUses = 0;
     this.starTimer = 0;
     this.respawnPlatformTimer = 0;
+    this.jumpSquatTimer = 0;
+    this.coyoteTimer = 0;
+    this.dashTimer = 0;
+    this.dashCooldown = 0;
+    this.lastMoveSign = 0;
+    this.fastFallSparkDone = false;
+    this.diInput.set(0, 0);
     this.resetSmashState(true);
   }
 
@@ -328,8 +353,17 @@ export class Fighter implements FighterLike {
     if (attackPressed) this.bufAttack = 0.15;
     if (specialPressed) this.bufSpecial = 0.15;
 
+    // Store latest directional input for DI (up/down inverted so +Y is screen-up)
+    const rawDiX = extra.diX !== undefined ? extra.diX : moveDir.x;
+    const rawDiY = extra.diY !== undefined ? -extra.diY : 0;
+    this.diInput.set(clamp(rawDiX, -1, 1), clamp(rawDiY, -1, 1));
+
     if (this.hitstop > 0) {
       this.hitstop = Math.max(0, this.hitstop - delta);
+      // Tactile hitlag vibration on defender (subtle on attacker)
+      const vibAmp = this.hitstun > 0 ? 0.14 : 0.04;
+      this.bodyRoot.position.x = (Math.random() * 2 - 1) * vibAmp;
+      this.bodyRoot.position.y = (Math.random() * 2 - 1) * (vibAmp * 0.65);
       return;
     }
 
@@ -352,13 +386,45 @@ export class Fighter implements FighterLike {
     this.jabWindow = Math.max(0, this.jabWindow - delta);
     if (this.jabWindow <= 0) this.jabStage = 0;
     this.landLag = Math.max(0, this.landLag - delta);
+    this.dashTimer = Math.max(0, this.dashTimer - delta);
+    this.dashCooldown = Math.max(0, this.dashCooldown - delta);
+    if (this.onGround) {
+      this.coyoteTimer = COYOTE_TIME;
+    } else {
+      this.coyoteTimer = Math.max(0, this.coyoteTimer - delta);
+    }
 
-    if (this.canJumpCut && this.jumpHeldPrev && !extra.jumpHeld && this.velocity.y > 6.0) {
-      this.velocity.y *= 0.45;
+    // Complete jump-squat into short-hop or full-hop
+    if (this.jumpSquatTimer > 0) {
+      this.jumpSquatTimer -= delta;
+      this.squash = Math.max(this.squash, 0.09);
+      if (this.jumpSquatTimer <= 0) {
+        const shortHop = !extra.jumpHeld;
+        this.canJumpCut = this.jumpSquatGrounded && !shortHop;
+        const baseVel = this.jumpSquatGrounded ? JUMP_VEL : DOUBLE_JUMP_VEL;
+        this.velocity.y = shortHop && this.jumpSquatGrounded ? baseVel * 0.72 : baseVel;
+        this.jumpsLeft = Math.max(0, this.jumpsLeft - 1);
+        this.onGround = false;
+        this.coyoteTimer = 0;
+        this.jumpStretch = 0.2;
+        this.fastFallSparkDone = false;
+        this.game.playSfx(this.jumpSquatGrounded ? 'jump' : 'double_jump');
+        this.game.spawnDust(this.position, this.jumpSquatGrounded ? 0.85 : 0.55);
+        this.squash = 0;
+      }
+    }
+
+    if (this.canJumpCut && this.jumpHeldPrev && !extra.jumpHeld && this.velocity.y > 5.8) {
+      this.velocity.y *= 0.48;
       this.canJumpCut = false;
     }
     this.jumpHeldPrev = extra.jumpHeld;
-    this.fastFalling = extra.fastFall && !this.onGround && this.velocity.y < 1.0 && this.hitstun <= 0;
+    const nowFastFalling = extra.fastFall && !this.onGround && this.velocity.y < 1.2 && this.hitstun <= 0;
+    if (nowFastFalling && !this.fastFallSparkDone) {
+      this.fastFallSparkDone = true;
+      this.game.spawnChargeSpark(this.position.clone().add(new THREE.Vector3(0, 1.35, 0)), 0xffffff, 0.65);
+    }
+    this.fastFalling = nowFastFalling;
 
     if (this.starTimer > 0) {
       this.starTimer = Math.max(0, this.starTimer - delta);
@@ -459,8 +525,8 @@ export class Fighter implements FighterLike {
       if (opponent && !this.rollHitDone) {
         const toO = opponent.position.clone().sub(this.position);
         toO.y = 0;
-        if (toO.length() < 1.7 && Math.abs(opponent.position.y - this.position.y) < 1.9) {
-          if (opponent.takeHit(10.0, this.rollDir, 1.2, this)) {
+        if (toO.length() < 1.75 && Math.abs(opponent.position.y - this.position.y) < 1.9) {
+          if (opponent.takeHit(10.0, this.rollDir, 1.2, this, 28)) {
             this.rollHitDone = true;
           }
         }
@@ -511,6 +577,7 @@ export class Fighter implements FighterLike {
     ) {
       this.shielding = true;
       this.shieldHealth -= 20 * delta;
+      if (extra.shieldPressed) this.game.onDemoEvent?.(this, 'shield');
       if (this.shieldHealth <= 0) this.breakShield();
     } else if (!extra.shieldHeld) {
       this.shieldHealth = Math.min(100, this.shieldHealth + 15 * delta);
@@ -540,16 +607,33 @@ export class Fighter implements FighterLike {
       this.velocity.z = this.dodgeDir.z * 11.5;
       if (!this.onGround) this.velocity.y = Math.max(this.velocity.y, 1.5);
     } else if (controlled && !this.shielding && !this.charging) {
+      const moveSign = Math.abs(moveDir.x) > 0.2 ? Math.sign(moveDir.x) : 0;
       if (Math.abs(moveDir.x) > 0.08) {
+        // Trigger initial dash burst + turnaround skid dust
+        if (this.onGround && moveSign !== 0 && moveSign !== this.lastMoveSign) {
+          if (this.lastMoveSign !== 0 && Math.abs(this.velocity.x) > 5.0) {
+            this.game.spawnDust(this.position, 0.95);
+          }
+          if (this.dashCooldown <= 0 && Math.abs(moveDir.x) > 0.65) {
+            this.dashTimer = 0.16;
+            this.dashCooldown = 0.34;
+            this.velocity.x = moveSign * DASH_SPEED;
+            this.game.spawnDust(this.position, 0.78);
+            this.game.playSfx('dash');
+          }
+        }
         this.facingDir.set(Math.sign(moveDir.x), 0, 0);
         this.facing = Math.sign(moveDir.x);
       }
-      const targetVx = moveDir.x * MOVE_SPEED;
-      let accel = this.onGround ? 60.0 : 26.0;
-      if (!this.onGround && Math.abs(this.velocity.x) > MOVE_SPEED && Math.sign(targetVx) !== Math.sign(this.velocity.x)) {
-        accel = 7.0;
+      this.lastMoveSign = moveSign;
+
+      const maxSpd = this.onGround ? (this.dashTimer > 0 ? DASH_SPEED : MOVE_SPEED) : AIR_MAX_SPEED;
+      const targetVx = moveDir.x * maxSpd;
+      let accel = this.onGround ? 68.0 : 32.0;
+      if (!this.onGround && Math.abs(this.velocity.x) > AIR_MAX_SPEED && Math.sign(targetVx) !== Math.sign(this.velocity.x)) {
+        accel = 10.5;
       }
-      if (this.recoveryTimer > 0) accel = 12.0;
+      if (this.recoveryTimer > 0) accel = 16.0;
       this.velocity.x = moveToward(this.velocity.x, targetVx, accel * delta);
       this.velocity.z = moveToward(this.velocity.z, 0, accel * delta);
 
@@ -560,17 +644,28 @@ export class Fighter implements FighterLike {
         this.dropTop = this.position.y;
         this.dropTimer = 0.32;
         this.onGround = false;
-        this.velocity.y = -2.5;
+        this.coyoteTimer = 0;
+        this.velocity.y = -3.2;
         this.jumpsLeft = 1;
-      } else if (this.bufJump > 0 && this.jumpsLeft > 0) {
+      } else if (this.bufJump > 0 && this.jumpSquatTimer <= 0 && (this.jumpsLeft > 0 || this.coyoteTimer > 0)) {
         this.bufJump = 0;
-        this.canJumpCut = this.onGround;
-        this.velocity.y = this.onGround ? JUMP_VEL : DOUBLE_JUMP_VEL;
-        this.jumpsLeft -= 1;
-        this.onGround = false;
-        this.jumpStretch = 0.18;
-        this.game.playSfx('jump');
-        this.squash = 0;
+        const groundedJump = this.onGround || this.coyoteTimer > 0;
+        if (groundedJump) {
+          // Ground jump enters brief jump-squat for short-hop detection
+          this.jumpSquatTimer = JUMP_SQUAT_TIME;
+          this.jumpSquatGrounded = true;
+          this.coyoteTimer = 0;
+        } else {
+          // Double jump is immediate & snappy in midair
+          this.velocity.y = DOUBLE_JUMP_VEL;
+          this.jumpsLeft = Math.max(0, this.jumpsLeft - 1);
+          this.canJumpCut = false;
+          this.jumpStretch = 0.2;
+          this.fastFallSparkDone = false;
+          this.game.playSfx('double_jump');
+          this.game.spawnDust(this.position, 0.55);
+          this.squash = 0;
+        }
       }
 
       if (this.bufAttack > 0 && this.attackCooldown <= 0 && this.pending === '' && !this.grabbing) {
@@ -596,14 +691,18 @@ export class Fighter implements FighterLike {
         }
       }
     } else if (this.shielding || this.charging) {
-      this.velocity.x = moveToward(this.velocity.x, 0, 70 * delta);
-      this.velocity.z = moveToward(this.velocity.z, 0, 70 * delta);
+      this.velocity.x = moveToward(this.velocity.x, 0, 74 * delta);
+      this.velocity.z = moveToward(this.velocity.z, 0, 74 * delta);
     } else if (stunned && this.hitstun > 0) {
       const hs = Math.hypot(this.velocity.x, this.velocity.z);
-      const drag = (this.onGround ? 2.6 : 0.7) + hs * 0.02;
+      const drag = this.onGround ? 2.4 + hs * 0.018 : 0.42 + hs * 0.006;
       const f = Math.exp(-drag * delta);
       this.velocity.x *= f;
       this.velocity.z *= f;
+      // Subtle active air drift control during late hitstun (DI feeling)
+      if (!this.onGround && Math.abs(this.diInput.x) > 0.15) {
+        this.velocity.x += this.diInput.x * 4.2 * delta;
+      }
       if (this.onGround && hs < 0.6) {
         this.velocity.x = 0;
         this.velocity.z = 0;
@@ -734,17 +833,31 @@ export class Fighter implements FighterLike {
 
     if (this.onGround && !this.wasGround && this.velocity.y <= 0) {
       this.squash = Math.max(this.squash, this.landSquash);
-      this.game.spawnDust(this.position, 1.0);
+      this.fastFallSparkDone = false;
+      this.game.spawnDust(this.position, clamp(-fallSpeed * 0.09, 0.7, 1.4));
+      if (fallSpeed < -10.5) {
+        this.game.playSfx('land');
+      }
     }
     this.wasGround = this.onGround;
 
     const hspeed = Math.hypot(this.velocity.x, this.velocity.z);
+    const totalSpeed = Math.hypot(this.velocity.x, this.velocity.y);
     if (this.onGround && hspeed > 4.5) {
       this.dustTimer -= delta;
       if (this.dustTimer <= 0) {
-        this.dustTimer = 0.16;
+        this.dustTimer = 0.14;
         const back = new THREE.Vector3(this.velocity.x, 0, this.velocity.z).normalize();
         this.game.spawnDust(this.position.clone().addScaledVector(back, -0.35), 0.55);
+      }
+    }
+    // High-velocity launch smoke/energy trails during hitstun
+    if (this.hitstun > 0 && totalSpeed > 11.5) {
+      this.trailTimer -= delta;
+      if (this.trailTimer <= 0) {
+        this.trailTimer = 0.032;
+        const trailCol = this.percent >= 100 ? 0xffaa4d : 0xedf6ff;
+        this.game.spawnTrail(this.position.clone().add(new THREE.Vector3(0, 1.0, 0)), trailCol, clamp(totalSpeed * 0.038, 0.45, 0.95));
       }
     }
     if (this.percent >= 105) {
@@ -769,14 +882,17 @@ export class Fighter implements FighterLike {
     if (amt <= 0.02) {
       this.jabStage = this.jabWindow > 0 ? this.jabStage + 1 : 1;
       if (this.jabStage > 3) this.jabStage = 1;
-      this.jabWindow = 0.55;
-      const dmg = [4.0, 5.0, 7.5][this.jabStage - 1];
-      const knk = [0.72, 0.82, 1.18][this.jabStage - 1];
-      this.tryAttack(opponent, dmg, knk, 2.15, this.jabStage % 2 === 1 ? 'punch' : 'punch2');
-      this.attackCooldown = this.jabStage < 3 ? 0.24 : 0.4;
+      this.jabWindow = 0.56;
+      const dmg = [4.0, 5.0, 8.0][this.jabStage - 1];
+      const knk = [0.68, 0.8, 1.2][this.jabStage - 1];
+      const ang = [18, 22, 48][this.jabStage - 1];
+      this.tryAttack(opponent, dmg, knk, 2.2, this.jabStage % 2 === 1 ? 'punch' : 'punch2', ang);
+      this.attackCooldown = this.jabStage < 3 ? 0.22 : 0.38;
+      this.game.onDemoEvent?.(this, 'jab');
     } else {
-      const baseDmg = this.charId === 'papita' ? 8.0 : 7.0;
-      this.tryAttack(opponent, baseDmg + 15.0 * amt, 1.05 + 0.95 * amt, 2.15 + 0.55 * amt, 'kick');
+      const baseDmg = this.charId === 'papita' ? 8.5 : 7.5;
+      this.tryAttack(opponent, baseDmg + 15.5 * amt, 1.08 + 0.95 * amt, 2.2 + 0.55 * amt, 'kick', 34);
+      if (amt >= 0.2) this.game.onDemoEvent?.(this, 'smash');
       this.game.spawnChargeSpark(
         this.position.clone().addScaledVector(this.facingDir, 1.2).add(new THREE.Vector3(0, 1.1, 0)),
         0xffe659,
@@ -796,23 +912,31 @@ export class Fighter implements FighterLike {
     this.attackAnim = 0.36;
   }
 
-  private tryAttack(opponent: FighterLike | null, damage = -1, knock = -1, reach = -1, kind = 'punch'): void {
+  private tryAttack(
+    opponent: FighterLike | null,
+    damage = -1,
+    knock = -1,
+    reach = -1,
+    kind = 'punch',
+    angle = 36,
+  ): void {
     if (this.attackCooldown > 0) return;
     this.attackKind = kind;
     this.attackDur = kind === 'kick' ? 0.42 : 0.34;
-    this.attackCooldown = kind === 'kick' ? 0.46 : 0.32;
+    this.attackCooldown = kind === 'kick' ? 0.45 : 0.31;
     this.attackAnim = this.attackDur;
-    this.windup = 0.08;
+    this.windup = 0.072;
     this.pending = 'attack';
     this.pendingOpp = opponent;
     this.pendingDamage = damage < 0 ? (this.charId === 'papita' ? 8 : 7) : damage;
     this.pendingKnock = knock < 0 ? (this.charId === 'papita' ? 1.08 : 1.0) : knock;
-    this.pendingReach = reach < 0 ? (this.charId === 'papita' ? 2.25 : 2.0) : reach;
+    this.pendingReach = reach < 0 ? (this.charId === 'papita' ? 2.25 : 2.05) : reach;
+    this.pendingAngle = angle;
   }
 
   private tryAerial(opponent: FighterLike | null): void {
-    this.tryAttack(opponent, 9.0, 1.12, 2.15, 'aerial');
-    this.velocity.y = Math.max(this.velocity.y, 1.0);
+    this.tryAttack(opponent, 9.2, 1.14, 2.2, 'aerial', 38);
+    this.velocity.y = Math.max(this.velocity.y, 1.25);
   }
 
   private startDodge(moveDir: THREE.Vector3): void {
@@ -864,6 +988,7 @@ export class Fighter implements FighterLike {
     opponent.charging = false;
     opponent.velocity.set(0, 0, 0);
     this.game.playSfx('grab');
+    this.game.onDemoEvent?.(this, 'grab');
     this.game.spawnDust(opponent.position, 0.7);
   }
 
@@ -878,7 +1003,7 @@ export class Fighter implements FighterLike {
     this.facing = dir3.x >= 0 ? 1 : -1;
     this.attackAnim = 0.36;
     this.attackCooldown = Math.max(this.attackCooldown, 0.35);
-    victim.takeHit(back ? 10.0 : 8.0, dir3, back ? 1.38 : 1.18, this);
+    victim.takeHit(back ? 10.5 : 8.5, dir3, back ? 1.4 : 1.18, this, back ? 42 : 30);
   }
 
   private tryRecovery(moveDir: THREE.Vector3): void {
@@ -894,6 +1019,7 @@ export class Fighter implements FighterLike {
     this.velocity.y = 16.5;
     this.jumpsLeft = 0;
     this.invuln = Math.max(this.invuln, 0.18);
+    this.game.onDemoEvent?.(this, 'recovery');
     this.game.spawnTrail(this.position.clone().add(new THREE.Vector3(0, 0.8, 0)), this.accent, 0.7);
   }
 
@@ -901,6 +1027,7 @@ export class Fighter implements FighterLike {
     this.finalReady = false;
     this.specialCooldown = 1.2;
     this.specialAnim = 0.7;
+    this.game.onDemoEvent?.(this, 'final');
     this.game.activateFinal(this, opponent);
   }
 
@@ -909,6 +1036,7 @@ export class Fighter implements FighterLike {
     this.specialAnim = 0.42;
     this.windup = 0.12;
     this.pendingOpp = opponent;
+    this.game.onDemoEvent?.(this, 'special');
     if (this.charId === 'papita') {
       this.specialCooldown = 1.5;
       this.pending = 'roll';
@@ -941,7 +1069,7 @@ export class Fighter implements FighterLike {
         if (dist < 0.85 || dir3.dot(this.facingDir) > 0.25) {
           this.facingDir.copy(dir3);
           this.facing = dir3.x >= 0 ? 1 : -1;
-          opponent.takeHit(this.pendingDamage, dir3, this.pendingKnock, this);
+          opponent.takeHit(this.pendingDamage, dir3, this.pendingKnock, this, this.pendingAngle);
         }
       }
     } else if (kind === 'special') {
@@ -964,7 +1092,13 @@ export class Fighter implements FighterLike {
     }
   }
 
-  public takeHit(damage: number, dir: THREE.Vector3, knockScale: number, attacker: FighterLike | null = null): boolean {
+  public takeHit(
+    damage: number,
+    dir: THREE.Vector3,
+    knockScale: number,
+    attacker: FighterLike | null = null,
+    launchAngleDeg = 36,
+  ): boolean {
     if (this.invuln > 0 || this.respawnTimer > 0 || this.dead || this.dodgeTimer > 0 || this.ledgeTimer > 0) {
       return false;
     }
@@ -985,17 +1119,39 @@ export class Fighter implements FighterLike {
       return true;
     }
     this.percent = Math.min(999, this.percent + damage);
-    const over = Math.max(0, this.percent - 80);
-    const kb = (3.1 + this.percent * 0.06 + over * 0.14) * knockScale;
+    const over = Math.max(0, this.percent - 78);
     const d = new THREE.Vector3(dir.x, 0, 0);
     if (d.length() > 0.05) d.normalize();
     else d.set(1, 0, 0);
-    this.velocity.x = d.x * kb;
+
+    // Base knockback magnitude & angle (150% smash = KO, 200% normal hit = KO)
+    const highOver = Math.max(0, this.percent - 150);
+    let kbMag = (4.2 + this.percent * 0.075 + over * 0.165 + highOver * 0.14) * knockScale;
+    let angleRad = (launchAngleDeg * Math.PI) / 180;
+    const baseDir = new THREE.Vector2(d.x * Math.cos(angleRad), Math.sin(angleRad)).normalize();
+
+    // True Directional Influence (DI): rotate launch vector up to +/-18 deg perpendicular to trajectory
+    const diLen = this.diInput.length();
+    if (diLen > 0.15) {
+      const diNorm = this.diInput.clone().normalize();
+      const cross = baseDir.x * diNorm.y - baseDir.y * diNorm.x; // perpendicular component
+      const angleShift = clamp(cross, -1, 1) * (18 * Math.PI / 180);
+      angleRad = clamp(angleRad + (d.x >= 0 ? angleShift : -angleShift), 0.12, Math.PI * 0.48);
+      // Slight KB modulation (+/-6%) when holding toward/away from launch
+      const along = baseDir.dot(diNorm);
+      kbMag *= 1 + clamp(along, -1, 1) * 0.06;
+    }
+
+    this.velocity.x = d.x * Math.cos(angleRad) * kbMag;
     this.velocity.z = 0;
-    this.velocity.y = (2.5 + this.percent * 0.035 + over * 0.045) * knockScale;
-    this.hitstun = Math.min(0.34 + this.percent * 0.0045, 1.25);
+    this.velocity.y = Math.sin(angleRad) * kbMag + 1.85 * knockScale;
+    this.lastLaunchDir.set(d.x * Math.cos(angleRad), Math.sin(angleRad)).normalize();
+
+    // Hitstun scales clearly with knockback magnitude
+    this.hitstun = clamp(0.24 + kbMag * 0.032 + this.percent * 0.0022, 0.24, 1.35);
     this.rollTimer = 0;
     this.windup = 0;
+    this.jumpSquatTimer = 0;
     this.charging = false;
     this.chargeAmount = 0;
     this.shielding = false;
@@ -1009,8 +1165,9 @@ export class Fighter implements FighterLike {
     this.recoilDir.copy(d);
     this.onGround = false;
     this.jumpsLeft = Math.min(this.jumpsLeft, 1);
-    this.flash = 0.18;
-    this.game.spawnHitSpark(this.position.clone().add(new THREE.Vector3(0, 1.1, 0)), this.accent);
+    this.flash = 0.2;
+    const heavy = damage >= 11 || knockScale >= 1.15 || this.percent >= 100;
+    this.game.spawnHitSpark(this.position.clone().add(new THREE.Vector3(0, 1.15, 0)), this.accent, heavy);
     this.game.onHit(attacker, this, damage, knockScale);
     return true;
   }
@@ -1201,8 +1358,20 @@ export class Fighter implements FighterLike {
 
     this.shieldBubble.visible = this.shielding;
     if (this.shielding) {
-      let bs = 0.72 + (1.12 - 0.72) * clamp(this.shieldHealth / 100, 0, 1);
-      if (this.shieldHealth < 28) bs *= 0.94 + 0.06 * Math.sin(now * 0.03);
+      const ratio = clamp(this.shieldHealth / 100, 0, 1);
+      let bs = 0.72 + (1.14 - 0.72) * ratio;
+      const smat = this.shieldBubble.material as THREE.MeshBasicMaterial;
+      if (ratio < 0.28) {
+        bs *= 0.92 + 0.08 * Math.sin(now * 0.042);
+        smat.color.setHex(0xff5247);
+        smat.opacity = 0.44 + 0.1 * Math.sin(now * 0.035);
+      } else if (ratio < 0.5) {
+        smat.color.setHex(0xffbf40);
+        smat.opacity = 0.36;
+      } else {
+        smat.color.setHex(0x73bfff);
+        smat.opacity = 0.34;
+      }
       this.shieldBubble.scale.setScalar(bs);
       this.shieldBubble.position.y = 1.25;
     }
@@ -1450,6 +1619,9 @@ export class Fighter implements FighterLike {
     for (const s of [-1, 1]) {
       this.add(parent, new THREE.SphereGeometry(0.16, 10, 8), [s * 0.17, 1.12, 0.44], 0x40291a, [0, 0, s * -0.45], [1.35, 0.5, 0.55]);
     }
+    // Open mouth + playful tongue sticking out
+    this.add(parent, new THREE.SphereGeometry(0.12, 10, 8), [0, 0.96, 0.44], 0x2a1414, [0, 0, 0], [1.25, 0.8, 0.5]);
+    this.add(parent, new THREE.CapsuleGeometry(0.065, 0.14, 6, 8), [0.02, 0.89, 0.5], 0xf25c7a, [0.42, 0, -0.08], [1.1, 1.0, 0.65]);
     this.add(parent, new THREE.TorusGeometry(0.37, 0.07, 8, 18), [0, 0.72, 0], red, [Math.PI / 2, 0, 0]);
     this.add(parent, new THREE.BoxGeometry(0.2, 0.42, 0.06), [0.24, 0.48, 0.38], red, [0.1, 0, -0.2]);
     this.buildArms(parent, green, cream, 1.18, 0.52);

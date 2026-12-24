@@ -15,6 +15,8 @@ import {
   ITEM_ROTATION,
   STAGE_NAMES,
   type CharId,
+  type DemoEvent,
+  type DemoHudState,
   type FighterLike,
   type GameHost,
   type GameMode,
@@ -24,6 +26,66 @@ import {
   type OverAction,
   type Platform,
 } from './types';
+
+interface DemoStepDef {
+  event: DemoEvent;
+  target: number;
+  title: string;
+  instruction: string;
+  controlsHint: string;
+}
+
+const DEMO_STEPS: DemoStepDef[] = [
+  {
+    event: 'jab',
+    target: 2,
+    title: 'Combo rápido (2 golpes)',
+    instruction: 'Pulsa golpe varias veces seguidas para enlazar un combo.',
+    controlsHint: 'Teclado: J / Z  ·  Táctil: GOLPE',
+  },
+  {
+    event: 'smash',
+    target: 1,
+    title: '¡Ataque Smash cargado!',
+    instruction: 'Mantén pulsado golpe para cargar energía dorada y suelta.',
+    controlsHint: 'Mantén J / Z o GOLPE y suelta',
+  },
+  {
+    event: 'special',
+    target: 1,
+    title: 'Golpe especial',
+    instruction: 'Lanza tu ataque especial único contra el rival.',
+    controlsHint: 'Teclado: K / X  ·  Táctil: ESPECIAL',
+  },
+  {
+    event: 'recovery',
+    target: 1,
+    title: 'Recuperación aérea',
+    instruction: 'Salta en el aire y pulsa Arriba + Especial para subir alto.',
+    controlsHint: 'Espacio / SALTO → Arriba + K / ESPECIAL',
+  },
+  {
+    event: 'shield',
+    target: 1,
+    title: 'Escudo y esquiva',
+    instruction: 'Activa el escudo. Con dirección haces una esquiva rápida.',
+    controlsHint: 'Teclado: L / Shift  ·  Táctil: ESCUDO',
+  },
+  {
+    event: 'grab',
+    target: 1,
+    title: 'Agarre cercano',
+    instruction: 'Acércate al rival en el suelo y usa agarre para lanzarlo.',
+    controlsHint: 'Teclado: U  ·  Táctil: R · AGARRE',
+  },
+  {
+    event: 'final',
+    target: 1,
+    title: '¡Final Smash!',
+    instruction: 'Ya brillas con energía dorada. ¡Pulsa Especial para desatarlo!',
+    controlsHint: 'Teclado: K / X  ·  Táctil: ESPECIAL',
+  },
+];
 
 interface ItemEntity {
   node: THREE.Group;
@@ -138,6 +200,10 @@ export class GameEngine implements GameHost {
   private levelLabel = '';
   private banner = '';
   private bannerTimer = 0;
+  private demoStep = 0;
+  private demoCount = 0;
+  private demoFlashTimer = 0;
+  private demoFinished = false;
   private versusTimer = 0;
   private versusTitle = '';
   private versusSub = '';
@@ -170,9 +236,19 @@ export class GameEngine implements GameHost {
   private camLastX = 0;
   private camLastY = 0;
   private shake = 0;
+  private shakeDir = new THREE.Vector2(1, 0);
+  private screenFlash = 0;
   private zoomPulse = 0;
   private slowmoTimer = 0;
   private timeFactor = 1;
+  private camFocus = new THREE.Vector3(0, 1.8, 0);
+  // Reusable scratch vectors to avoid GC churn inside 60fps loop (iPhone perf)
+  private _pLead = new THREE.Vector3();
+  private _cLead = new THREE.Vector3();
+  private _mid = new THREE.Vector3();
+  private _desiredFocus = new THREE.Vector3();
+  private _camTarget = new THREE.Vector3();
+  private _projVec = new THREE.Vector3();
 
   // AI state
   private aiMove = new THREE.Vector3();
@@ -190,12 +266,13 @@ export class GameEngine implements GameHost {
 
   // Input state
   private keys = new Set<string>();
-  private touch = { jump: false, attack: false, special: false, shield: false };
+  private touch = { jump: false, attack: false, special: false, shield: false, grab: false };
   private joyValue = { x: 0, y: 0 };
   private prevJump = false;
   private prevAttack = false;
   private prevSpecial = false;
   private prevShield = false;
+  private prevGrab = false;
 
   // Shared particle geometry
   private particleGeo = new THREE.SphereGeometry(0.14, 6, 4);
@@ -212,8 +289,9 @@ export class GameEngine implements GameHost {
     this.container = container;
     this.onSnapshot = onSnapshot;
 
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    const isMobile = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+    this.renderer = new THREE.WebGLRenderer({ antialias: !isMobile, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobile ? 1.5 : 1.75));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -278,6 +356,8 @@ export class GameEngine implements GameHost {
     }
     this.scene.add(this.stage.root);
     this.scene.background = new THREE.Color(this.stage.skyColor);
+    this.scene.fog = new THREE.Fog(this.stage.fogColor, 34, 88);
+    this.sound.playMusicForStage(stageId);
   }
 
   private clearRollingBarrels(): void {
@@ -345,11 +425,81 @@ export class GameEngine implements GameHost {
 
   public chooseFighter(cid: CharId): void {
     this.unlockAudio();
-    if (this.gameMode === 'arcade') {
+    if (this.gameMode === 'demo') {
+      this.startDemo(cid);
+    } else if (this.gameMode === 'arcade') {
       this.startArcade(cid);
     } else {
       const others = CHAR_ORDER.filter((c) => c !== cid);
       this.startMatch(cid, others[Math.floor(Math.random() * others.length)]);
+    }
+  }
+
+  public startDemo(pChar?: CharId): void {
+    this.unlockAudio();
+    const chosen = pChar ?? this.playerChar;
+    this.playerChar = chosen;
+    this.gameMode = 'demo';
+    this.overVisible = false;
+    this.demoStep = 0;
+    this.demoCount = 0;
+    this.demoFlashTimer = 0;
+    this.demoFinished = false;
+    this.loadStage('banana');
+    const dummy = chosen === 'faba' ? 'banana' : 'faba';
+    this.createFighters(chosen, dummy);
+    this.player!.lives = 99;
+    this.cpu!.lives = 99;
+    this.player!.position.set(-2.5, 0, 0);
+    this.cpu!.position.set(1.6, 0, 0);
+    this.levelLabel = 'MODO DEMO · Controles';
+    this.state = 'fight';
+    this.versusTimer = 0;
+    this.countdownTimer = 0;
+    this.showBanner('¡ENTRENAMIENTO!', 1.0);
+    this.emitSnapshot();
+  }
+
+  public skipDemoStep(): void {
+    if (this.gameMode !== 'demo' || this.demoFinished) return;
+    this.advanceDemoStep();
+  }
+
+  private advanceDemoStep(): void {
+    this.demoFlashTimer = 0.65;
+    this.demoCount = 0;
+    this.demoStep += 1;
+    if (this.demoStep >= DEMO_STEPS.length) {
+      this.demoFinished = true;
+      this.demoStep = DEMO_STEPS.length - 1;
+      this.playSfx('go');
+      this.showBanner('¡CONTROLES DOMINADOS!', 1.8);
+    } else {
+      this.playSfx('combo_ping');
+      const next = DEMO_STEPS[this.demoStep];
+      this.showBanner(`Paso ${this.demoStep + 1}: ${next.title}`, 1.1);
+      if (next.event === 'final' && this.player) {
+        this.player.finalReady = true;
+        this.playSfx('final_charge');
+        this.spawnChargeSpark(this.player.position.clone().add(new THREE.Vector3(0, 1.4, 0)), 0xffd940, 1.2);
+      } else if (next.event === 'grab' && this.player && this.cpu) {
+        this.cpu.position.set(this.player.position.x + this.player.facing * 1.4, 0, 0);
+        this.cpu.velocity.set(0, 0, 0);
+      }
+    }
+    this.emitSnapshot();
+  }
+
+  public onDemoEvent(attacker: FighterLike, event: DemoEvent): void {
+    if (this.gameMode !== 'demo' || this.demoFinished || attacker !== this.player) return;
+    const cur = DEMO_STEPS[this.demoStep];
+    if (!cur || cur.event !== event) return;
+    this.demoCount += 1;
+    if (this.demoCount >= cur.target) {
+      this.advanceDemoStep();
+    } else {
+      this.playSfx('combo_ping');
+      this.emitSnapshot();
     }
   }
 
@@ -433,6 +583,7 @@ export class GameEngine implements GameHost {
     this.countdownTimer = 0;
     this.banner = '';
     this.levelLabel = '';
+    if (this.gameMode === 'demo') this.gameMode = 'arcade';
     this.loadStage('banana');
     this.createFighters(this.playerChar, 'faba');
     this.state = 'menu';
@@ -450,7 +601,7 @@ export class GameEngine implements GameHost {
     this.joyValue.y = y;
   }
 
-  public setTouchButton(key: 'jump' | 'attack' | 'special' | 'shield', pressed: boolean): void {
+  public setTouchButton(key: 'jump' | 'attack' | 'special' | 'shield' | 'grab', pressed: boolean): void {
     if (pressed) this.unlockAudio();
     this.touch[key] = pressed;
   }
@@ -557,17 +708,55 @@ export class GameEngine implements GameHost {
       this.accumulator -= fixed;
     }
 
-    // Visual-only ambient animations
+    // Visual-only ambient stage animations
+    const ambT = now * 0.001;
     if (this.stage) {
       for (const cloud of this.stage.clouds) {
-        cloud.position.x += dt * 0.35;
+        cloud.position.x += dt * 0.38;
         if (cloud.position.x > 30) cloud.position.x = -30;
       }
       for (const strip of this.stage.riverStrips) {
-        strip.position.z += dt * 3.2;
+        strip.position.z += dt * 3.4;
         if (strip.position.z > 13) strip.position.z -= 26;
       }
+      for (const sw of this.stage.swayObjects) {
+        sw.obj.rotation.z = sw.baseRotZ + Math.sin(ambT * sw.speed + sw.phase) * sw.amp;
+      }
+      for (const cb of this.stage.crowdBouncers) {
+        cb.obj.position.y = cb.baseY + Math.abs(Math.sin(ambT * cb.speed + cb.phase)) * cb.amp;
+      }
+      for (const bn of this.stage.banners) {
+        bn.obj.rotation.z = bn.baseRotZ + Math.sin(ambT * bn.speed + bn.phase) * bn.amp;
+        bn.obj.rotation.y = Math.cos(ambT * bn.speed * 0.7 + bn.phase) * 0.22;
+      }
+      for (const sp of this.stage.steamPuffs) {
+        const cycle = (ambT * sp.speed * 0.4 + sp.phase) % 1;
+        sp.obj.position.y = sp.baseY + cycle * sp.amp;
+        sp.obj.position.x = sp.baseX + Math.sin(ambT * 1.4 + sp.phase) * 0.35;
+        const s = 0.75 + Math.sin(cycle * Math.PI) * 0.85;
+        sp.obj.scale.set(s * 1.15, s * 0.75, s * 0.9);
+      }
+      for (const bb of this.stage.bubbles) {
+        const pop = Math.abs(Math.sin(ambT * bb.speed + bb.phase));
+        bb.obj.position.y = bb.baseY + pop * bb.amp;
+        const s = 0.4 + pop * 0.9;
+        bb.obj.scale.set(s, s * 0.6, s);
+      }
+      for (const cf of this.stage.candleFlames) {
+        const flicker = 0.86 + Math.sin(ambT * cf.speed + cf.phase) * cf.amp;
+        cf.obj.scale.set(0.9 * flicker, 1.2 * flicker, 0.9 * flicker);
+      }
+      for (const fm of this.stage.floatingMotes) {
+        fm.obj.position.y = fm.baseY + Math.sin(ambT * fm.speed + fm.phase) * fm.amp;
+        fm.obj.position.x = fm.baseX + Math.cos(ambT * fm.speed * 0.65 + fm.phase) * (fm.amp * 0.6);
+      }
+      for (let i = 0; i < this.stage.sunbeams.length; i++) {
+        const beam = this.stage.sunbeams[i];
+        const bmat = beam.material as THREE.MeshBasicMaterial;
+        bmat.opacity = 0.065 + Math.sin(ambT * 0.75 + i * 1.8) * 0.022;
+      }
     }
+    this.screenFlash = Math.max(0, this.screenFlash - dt * 2.8);
 
     // Scheduled respawns
     const nowMs = performance.now();
@@ -600,6 +789,9 @@ export class GameEngine implements GameHost {
         this.banner = '';
         this.emitSnapshot();
       }
+    }
+    if (this.demoFlashTimer > 0) {
+      this.demoFlashTimer = Math.max(0, this.demoFlashTimer - delta);
     }
 
     if (this.state !== 'fight' || !this.player || !this.cpu) {
@@ -779,7 +971,8 @@ export class GameEngine implements GameHost {
     const specialNow = this.keys.has('KeyK') || this.keys.has('KeyX') || this.touch.special || gpSpecial;
     const shieldNow =
       this.keys.has('KeyL') || this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touch.shield || gpShield;
-    const grabNow = this.keys.has('KeyU') || gpGrab || (shieldNow && attackNow && !this.prevAttack);
+    const touchGrabPressed = this.touch.grab && !this.prevGrab;
+    const grabNow = this.keys.has('KeyU') || gpGrab || touchGrabPressed || (shieldNow && attackNow && !this.prevAttack);
     const attackPressed = attackNow && !this.prevAttack;
 
     const result = {
@@ -796,18 +989,47 @@ export class GameEngine implements GameHost {
         dropThrough: sy > 0.62,
         jumpHeld: jumpNow,
         fastFall: sy > 0.55,
+        diX: clamp(sx, -1, 1),
+        diY: clamp(sy, -1, 1),
       },
     };
     this.prevJump = jumpNow;
     this.prevAttack = attackNow;
     this.prevSpecial = specialNow;
     this.prevShield = shieldNow;
+    this.prevGrab = this.touch.grab;
     return result;
   }
 
   private updateAi(delta: number): void {
     const cpu = this.cpu!;
     const player = this.player!;
+
+    // In Demo / Tutorial mode, keep the rival as a calm training dummy
+    if (this.gameMode === 'demo') {
+      this.aiMove.set(0, 0, 0);
+      this.aiJump = false;
+      this.aiAttack = false;
+      this.aiSpecial = false;
+      this.aiShieldHeld = false;
+      this.aiShieldPressed = false;
+      this.aiAttackHeld = false;
+      this.aiGrab = false;
+      this.aiSpecialUp = false;
+      // Gently pull dummy back onto the stage if knocked away
+      if (Math.abs(cpu.position.x) > 10.5 || cpu.position.y < -2.2) {
+        cpu.position.set(2.2, 0.2, 0);
+        cpu.velocity.set(0, 0, 0);
+        cpu.hitstun = 0;
+        cpu.percent = Math.min(cpu.percent, 40);
+      }
+      // Face the player nicely
+      if (Math.abs(player.position.x - cpu.position.x) > 0.2) {
+        cpu.facing = player.position.x >= cpu.position.x ? 1 : -1;
+        cpu.facingDir.set(cpu.facing, 0, 0);
+      }
+      return;
+    }
 
     if (this.aiHoldAttack > 0) {
       this.aiHoldAttack -= delta;
@@ -961,6 +1183,13 @@ export class GameEngine implements GameHost {
     if (this.state !== 'fight' || f.respawnTimer > 0 || f.dead) return;
     const out = Math.abs(f.position.x) > BLAST_RADIUS || f.position.y < BLAST_Y_LOW || f.position.y > BLAST_Y_HIGH;
     if (!out) return;
+    if (this.gameMode === 'demo') {
+      // Keep demo flowing endlessly without game over
+      f.respawn(new THREE.Vector3(f === this.player ? -2.5 : 2.5, 4.5, 0));
+      f.percent = 0;
+      this.showBanner('¡Reaparición!', 0.7);
+      return;
+    }
     f.lives -= 1;
     const clamped = new THREE.Vector3(
       clamp(f.position.x, -15, 15),
@@ -968,10 +1197,12 @@ export class GameEngine implements GameHost {
       0,
     );
     this.spawnKoBurst(clamped, f.accent);
-    this.playSfx('ko');
-    this.shake = Math.max(this.shake, 0.55);
-    this.zoomPulse = Math.max(this.zoomPulse, 0.07);
-    this.slowmoTimer = f.lives <= 1 ? 0.95 : 0.55;
+    this.playSfx('ko_boom');
+    this.shake = Math.max(this.shake, 0.72);
+    this.shakeDir.set(Math.sign(f.position.x) || 1, f.position.y > 10 ? 1 : 0).normalize();
+    this.screenFlash = Math.max(this.screenFlash, 0.75);
+    this.zoomPulse = Math.max(this.zoomPulse, 0.085);
+    this.slowmoTimer = f.lives <= 1 ? 0.95 : 0.58;
     if (f.lives <= 0) {
       this.showBanner('¡K.O.!', 1.4);
       f.dead = true;
@@ -1221,7 +1452,7 @@ export class GameEngine implements GameHost {
   }
 
   private updateItems(delta: number): void {
-    if (this.state === 'fight') {
+    if (this.state === 'fight' && this.gameMode !== 'demo') {
       this.itemTimer -= delta;
       if (this.itemTimer <= 0 && this.items.length < 2) {
         this.spawnItem(this.itemKindNext);
@@ -1496,16 +1727,25 @@ export class GameEngine implements GameHost {
   }
 
   public onHit(attacker: FighterLike | null, defender: FighterLike, damage: number, knockScale: number): void {
-    this.playSfx('punch');
-    const hs = clamp(0.035 + damage * 0.004 + defender.percent * 0.00035 + (knockScale - 1) * 0.05, 0.04, 0.14);
+    const heavy = damage >= 11 || knockScale >= 1.15 || defender.percent >= 100;
+    this.playSfx(heavy ? 'heavy_punch' : 'punch');
+    const hs = clamp(0.038 + damage * 0.0044 + defender.percent * 0.0004 + (knockScale - 1) * 0.055, 0.042, 0.16);
     if (attacker && damage <= 9 && defender.percent < 55) {
-      attacker.attackCooldown = Math.min(attacker.attackCooldown, 0.16);
+      attacker.attackCooldown = Math.min(attacker.attackCooldown, 0.15);
     }
     defender.hitstop = Math.max(defender.hitstop, hs);
-    if (attacker) attacker.hitstop = Math.max(attacker.hitstop, hs);
-    if (knockScale >= 1.08 || defender.percent >= 90) {
-      this.shake = Math.max(this.shake, 0.28 + clamp(defender.percent / 400, 0, 0.3));
-      this.zoomPulse = Math.max(this.zoomPulse, 0.045);
+    if (attacker) attacker.hitstop = Math.max(attacker.hitstop, hs * 0.85);
+    if (defender instanceof Fighter) {
+      this.shakeDir.copy(defender.lastLaunchDir);
+    }
+    if (heavy) {
+      this.shake = Math.max(this.shake, 0.34 + clamp(defender.percent / 360, 0, 0.35));
+      this.zoomPulse = Math.max(this.zoomPulse, 0.058);
+      if (defender.percent >= 115 && knockScale >= 1.2) {
+        this.screenFlash = Math.max(this.screenFlash, 0.25);
+      }
+    } else if (knockScale >= 1.04) {
+      this.shake = Math.max(this.shake, 0.14);
     }
   }
 
@@ -1569,10 +1809,12 @@ export class GameEngine implements GameHost {
 
   public activateFinal(attacker: FighterLike, opponent: FighterLike | null): void {
     if (!opponent) return;
+    this.playSfx('final_charge');
     this.playSfx('final');
     this.showBanner('¡FINAL SMASH!', 1.3);
-    this.shake = Math.max(this.shake, 0.5);
-    this.zoomPulse = Math.max(this.zoomPulse, 0.06);
+    this.shake = Math.max(this.shake, 0.58);
+    this.screenFlash = Math.max(this.screenFlash, 0.65);
+    this.zoomPulse = Math.max(this.zoomPulse, 0.075);
     this.slowmoTimer = Math.max(this.slowmoTimer, 0.45);
     this.spawnKoBurst(attacker.position.clone().add(new THREE.Vector3(0, 1.4, 0)), 0xffd940);
     this.finalEffects.push({ kind: attacker.charId, owner: attacker, target: opponent, timer: 0, spawned: 0 });
@@ -1811,14 +2053,17 @@ export class GameEngine implements GameHost {
     }
   }
 
-  public spawnHitSpark(pos: THREE.Vector3, color: number): void {
-    this.burst(pos, color, 20, 7.5, 1.3);
-    this.burst(pos, 0xffffff, 10, 5.0, 0.9);
-    const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.45, depthWrite: false });
+  public spawnHitSpark(pos: THREE.Vector3, color: number, heavy = false): void {
+    this.burst(pos, color, heavy ? 32 : 20, heavy ? 10.5 : 7.5, heavy ? 1.55 : 1.3);
+    this.burst(pos, 0xffffff, heavy ? 16 : 10, heavy ? 7.2 : 5.0, heavy ? 1.15 : 0.9);
+    if (heavy) {
+      this.burst(pos, 0xffe066, 12, 8.8, 1.25, -2);
+    }
+    const mat = new THREE.MeshBasicMaterial({ color: heavy ? 0xffe87a : color, transparent: true, opacity: heavy ? 0.65 : 0.45, depthWrite: false });
     const mesh = new THREE.Mesh(this.sparkGeo, mat);
     mesh.position.copy(pos);
     this.scene.add(mesh);
-    this.sparks.push({ node: mesh, life: 0.28 });
+    this.sparks.push({ node: mesh, life: heavy ? 0.36 : 0.28 });
   }
 
   public spawnBlockSpark(pos: THREE.Vector3): void {
@@ -1845,21 +2090,58 @@ export class GameEngine implements GameHost {
 
   private updateCamera(delta: number): void {
     if (!this.player || !this.cpu) return;
-    const mid = this.player.position.clone().add(this.cpu.position).multiplyScalar(0.5);
-    const separation = Math.abs(this.player.position.x - this.cpu.position.x);
-    const focus = new THREE.Vector3(clamp(mid.x * 0.72, -7.5, 7.5), clamp(1.6 + mid.y * 0.35, 1.5, 5.2), 0);
-    this.shake = Math.max(0, this.shake - delta * 1.8);
-    this.zoomPulse = Math.max(0, this.zoomPulse - delta * 0.22);
-    const dist = clamp(16.2 + separation * 0.78, 16.8, 27.5) * this.camZoom * (1 - this.zoomPulse);
-    const target = focus.clone().add(new THREE.Vector3(this.camYaw * 5.0, 2.2 + this.camPitch * 7.0, dist));
-    this.camera.position.lerp(target, Math.min(1, delta * 5.0));
+    // Predictive velocity lead using reused scratch vectors (zero allocations per frame)
+    this._pLead.copy(this.player.position).addScaledVector(this.player.velocity, 0.085);
+    this._cLead.copy(this.cpu.position).addScaledVector(this.cpu.velocity, 0.085);
+    this._mid.copy(this._pLead).add(this._cLead).multiplyScalar(0.5);
+    const sepX = Math.abs(this._pLead.x - this._cLead.x);
+    const sepY = Math.abs(this._pLead.y - this._cLead.y);
+    const sep = Math.max(sepX, sepY * 1.35);
+
+    this._desiredFocus.set(
+      clamp(this._mid.x * 0.72, -8.5, 8.5),
+      clamp(1.65 + this._mid.y * 0.42, 1.3, 6.2),
+      0,
+    );
+    this.camFocus.lerp(this._desiredFocus, Math.min(1, delta * 7.5));
+
+    this.shake = Math.max(0, this.shake - delta * 2.1);
+    this.zoomPulse = Math.max(0, this.zoomPulse - delta * 0.25);
+
+    const dist = clamp(15.6 + sep * 0.82, 16.0, 29.5) * this.camZoom * (1 - this.zoomPulse);
+    this._camTarget.copy(this.camFocus);
+    this._camTarget.x += this.camYaw * 5.2;
+    this._camTarget.y += 2.0 + this.camPitch * 6.8;
+    this._camTarget.z += dist;
+    this.camera.position.lerp(this._camTarget, Math.min(1, delta * 6.2));
+
     if (this.shake > 0) {
-      const amp = this.shake * this.shake * 0.55;
-      this.camera.position.x += (Math.random() * 2 - 1) * amp;
-      this.camera.position.y += (Math.random() * 2 - 1) * amp;
-      this.camera.position.z += (Math.random() * 2 - 1) * amp;
+      const amp = this.shake * this.shake * 0.62;
+      const bias = Math.sin(performance.now() * 0.09);
+      this.camera.position.x += ((Math.random() * 2 - 1) * 0.5 + this.shakeDir.x * bias * 0.75) * amp;
+      this.camera.position.y += ((Math.random() * 2 - 1) * 0.5 + this.shakeDir.y * bias * 0.75) * amp;
+      this.camera.position.z += (Math.random() * 2 - 1) * amp * 0.45;
     }
-    this.camera.lookAt(focus);
+    this.camera.lookAt(this.camFocus);
+  }
+
+  private computeOffscreen(f: Fighter): { visible: boolean; xPct: number; yPct: number; angleDeg: number } | null {
+    if (this.state !== 'fight' || f.respawnTimer > 0 || f.dead) return null;
+    this._projVec.copy(f.position);
+    this._projVec.y += 1.2;
+    this._projVec.project(this.camera);
+    const v = this._projVec;
+    const off = v.x < -0.96 || v.x > 0.96 || v.y < -0.94 || v.y > 0.94 || v.z > 1;
+    if (!off) return { visible: false, xPct: 50, yPct: 50, angleDeg: 0 };
+    let nx = v.z > 1 ? -v.x : v.x;
+    let ny = v.z > 1 ? -v.y : v.y;
+    const mag = Math.hypot(nx, ny) || 1;
+    nx /= mag;
+    ny /= mag;
+    const xPct = clamp(50 + nx * 44, 6, 94);
+    const yPct = clamp(50 - ny * 41, 12, 88);
+    const angleDeg = (Math.atan2(-ny, nx) * 180) / Math.PI;
+    return { visible: true, xPct, yPct, angleDeg };
   }
 
   private emitSnapshot(): void {
@@ -1869,6 +2151,7 @@ export class GameEngine implements GameHost {
       levelLabel: this.levelLabel,
       banner: this.banner,
       muted: this.sound.muted,
+      screenFlash: this.screenFlash,
       versusVisible: this.state === 'fight' && this.versusTimer > 0,
       versusTitle: this.versusTitle,
       versusSub: this.versusSub,
@@ -1887,6 +2170,9 @@ export class GameEngine implements GameHost {
             lives: Math.max(0, this.player.lives),
             finalReady: this.player.finalReady,
             isBoss: this.player.isBoss,
+            hitFlash: this.player.hitFlash,
+            shieldRatio: clamp(this.player.shieldHealth / 100, 0, 1),
+            offscreen: this.computeOffscreen(this.player),
           }
         : null,
       cpu: this.cpu
@@ -1898,8 +2184,30 @@ export class GameEngine implements GameHost {
             lives: Math.max(0, this.cpu.lives),
             finalReady: this.cpu.finalReady,
             isBoss: this.cpu.isBoss,
+            hitFlash: this.cpu.hitFlash,
+            shieldRatio: clamp(this.cpu.shieldHealth / 100, 0, 1),
+            offscreen: this.computeOffscreen(this.cpu),
           }
         : null,
+      demo:
+        this.gameMode === 'demo' && this.state === 'fight'
+          ? {
+              stepIndex: this.demoStep,
+              totalSteps: DEMO_STEPS.length,
+              title: this.demoFinished ? '¡Entrenamiento completado!' : DEMO_STEPS[this.demoStep].title,
+              instruction: this.demoFinished
+                ? 'Ya dominas combos, smash, especiales, escudo, agarre y Final Smash.'
+                : DEMO_STEPS[this.demoStep].instruction,
+              controlsHint: this.demoFinished
+                ? 'Puedes seguir practicando o volver al menú para luchar.'
+                : DEMO_STEPS[this.demoStep].controlsHint,
+              progress: this.demoFinished
+                ? `${DEMO_STEPS.length}/${DEMO_STEPS.length}`
+                : `${Math.min(this.demoCount, DEMO_STEPS[this.demoStep].target)}/${DEMO_STEPS[this.demoStep].target}`,
+              completedFlash: this.demoFlashTimer > 0,
+              finished: this.demoFinished,
+            }
+          : null,
     });
   }
 }

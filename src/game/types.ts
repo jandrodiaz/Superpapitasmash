@@ -1,8 +1,20 @@
 import type * as THREE from 'three';
 
 export type CharId = 'banana' | 'faba' | 'mexican' | 'sidra' | 'papita';
-export type GameMode = 'arcade' | 'single';
+export type GameMode = 'arcade' | 'single' | 'demo';
 export type GameState = 'menu' | 'fight' | 'over';
+export type DemoEvent = 'jab' | 'smash' | 'special' | 'recovery' | 'shield' | 'grab' | 'final';
+
+export interface DemoHudState {
+  stepIndex: number;
+  totalSteps: number;
+  title: string;
+  instruction: string;
+  controlsHint: string;
+  progress: string;
+  completedFlash: boolean;
+  finished: boolean;
+}
 export type ItemKind = 'smash_ball' | 'apple' | 'bat' | 'bomb' | 'star' | 'heart' | 'crate';
 export type OverAction = 'rematch' | 'next_level' | 'boss_level' | 'retry_level' | 'arcade_again';
 
@@ -78,6 +90,8 @@ export interface FighterExtraInput {
   dropThrough: boolean;
   jumpHeld: boolean;
   fastFall: boolean;
+  diX?: number;
+  diY?: number;
 }
 
 export interface FighterHudState {
@@ -88,6 +102,9 @@ export interface FighterHudState {
   lives: number;
   finalReady: boolean;
   isBoss: boolean;
+  hitFlash: number;
+  shieldRatio: number;
+  offscreen: { visible: boolean; xPct: number; yPct: number; angleDeg: number } | null;
 }
 
 export interface GameSnapshot {
@@ -96,6 +113,7 @@ export interface GameSnapshot {
   levelLabel: string;
   banner: string;
   muted: boolean;
+  screenFlash: number;
   versusVisible: boolean;
   versusTitle: string;
   versusSub: string;
@@ -107,11 +125,12 @@ export interface GameSnapshot {
   overAction: OverAction;
   player: FighterHudState | null;
   cpu: FighterHudState | null;
+  demo: DemoHudState | null;
 }
 
 export interface GameHost {
   spawnProjectile(owner: FighterLike, target: FighterLike | null): void;
-  spawnHitSpark(pos: THREE.Vector3, color: number): void;
+  spawnHitSpark(pos: THREE.Vector3, color: number, heavy?: boolean): void;
   spawnBlockSpark(pos: THREE.Vector3): void;
   spawnChargeSpark(pos: THREE.Vector3, color: number, amount: number): void;
   spawnDust(pos: THREE.Vector3, strength?: number): void;
@@ -124,6 +143,7 @@ export interface GameHost {
   activateFinal(attacker: FighterLike, opponent: FighterLike | null): void;
   showBannerText(text: string, seconds?: number): void;
   playSfx(name: string): void;
+  onDemoEvent?(attacker: FighterLike, event: DemoEvent): void;
 }
 
 export interface FighterLike {
@@ -162,5 +182,11 @@ export interface FighterLike {
   windup: number;
   charging: boolean;
   rollTimer: number;
-  takeHit(damage: number, dir: THREE.Vector3, knockScale: number, attacker?: FighterLike | null): boolean;
+  takeHit(
+    damage: number,
+    dir: THREE.Vector3,
+    knockScale: number,
+    attacker?: FighterLike | null,
+    launchAngleDeg?: number,
+  ): boolean;
 }
