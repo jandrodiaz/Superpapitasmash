@@ -9,9 +9,9 @@ const TouchButtonScript := preload("res://scripts/touch_button.gd")
 const JoystickScript := preload("res://scripts/joystick.gd")
 
 const ARENA_RADIUS := 13.5 # plataforma principal amplia tipo Battlefield en 3D
-const BLAST_RADIUS := 26.0 # zonas de KO alejadas: hay que salir despedido
+const BLAST_RADIUS := 22.0 # zonas de KO: salir despedido a % alto mata
 const BLAST_Y_LOW := -13.0
-const BLAST_Y_HIGH := 24.0
+const BLAST_Y_HIGH := 21.0
 
 # Superficies jugables circulares: {center: Vector2(x,z), radius, top}.
 # La arena principal es una isla redonda amplia: se lucha en 3D, no en línea.
@@ -85,7 +85,8 @@ var _test_cpu_shield := false
 var items: Array = [] # bola Smash / manzana {node,kind,vel,health,landed}
 var _item_timer := 6.0
 var _item_kind_next := "smash_ball"
-const ITEM_ROTATION := ["smash_ball", "bat", "crate", "star", "bomb", "heart", "apple"]
+const ITEM_ROTATION := ["smash_ball", "bat", "crate", "star", "bomb", "bat",
+		"crate", "star", "apple", "bomb", "crate", "heart"] # curación rara
 var _item_index := 0
 var _held_visuals := {} # fighter -> Node3D del objeto en la mano
 var _respawn_platforms := {} # fighter -> plataforma flotante
@@ -110,6 +111,7 @@ var _wind_dir := 1.0
 var _barrel_timer := 5.0
 var rolling_barrels: Array = []
 var _smash64_test := false
+var _balance_test := false
 var _smash64_shot := false
 var final_effects: Array = []
 var hazards: Array = []
@@ -210,6 +212,10 @@ func _ready() -> void:
 	if "--smash64-test" in OS.get_cmdline_user_args():
 		_test_mode = true
 		_smash64_test = true
+		start_match("papita", "banana")
+	if "--smash-balance-test" in OS.get_cmdline_user_args():
+		_test_mode = true
+		_balance_test = true
 		start_match("papita", "banana")
 	if "--smash64-shot" in OS.get_cmdline_user_args():
 		_screenshot_mode = true
@@ -2029,7 +2035,9 @@ func _physics_process(delta: float) -> void:
 				print("SMASH_SHOT_SAVED ", out, " ", img.get_size())
 				get_tree().quit()
 	if _test_mode:
-		if _smash64_test:
+		if _balance_test:
+			_run_balance_test(delta)
+		elif _smash64_test:
 			_run_smash64_test(delta)
 		elif _niveles_test:
 			_run_niveles_test(delta)
@@ -2043,6 +2051,56 @@ func _physics_process(delta: float) -> void:
 			_run_papita_test(delta)
 		else:
 			_run_test(delta)
+
+
+func _run_balance_test(delta: float) -> void:
+	# A 150% un smash hace KO y a 200% un golpe normal también: nadie
+	# se queda a 300% en una vida.
+	_test_time += delta
+	var t := _test_time
+	_ai_timer = 99.0
+	_ai_move = Vector3.ZERO
+	_test_cpu_shield = false
+	if t < 0.08 and not _test_flags.has("placed"):
+		_test_flags["placed"] = true
+		_test_flags["lives0"] = cpu.lives
+		player.position = Vector3(-6.0, 0, 0)
+		player.velocity = Vector3.ZERO
+		cpu.position = Vector3(6.0, 0, 0)
+		cpu.velocity = Vector3.ZERO
+		cpu.percent = 150.0
+		cpu.hitstun = 0.0
+		cpu.invuln = 0.0
+		cpu.shielding = false
+		cpu.take_hit(14.0, Vector3.RIGHT, 2.15, player) # smash sin cargar del todo
+		_test_flags["kb150"] = cpu.velocity.x
+	elif t > 2.5 and not _test_flags.has("ko150"):
+		_test_flags["ko150"] = cpu.lives == int(_test_flags["lives0"]) - 1
+		_test_flags["lives1"] = cpu.lives
+		if cpu.has_meta("respawn_at"):
+			cpu.remove_meta("respawn_at")
+		cpu.respawn_timer = 0.0
+		cpu.respawn_platform_timer = 0.0
+		cpu.dead = false
+		cpu.visible = true
+		cpu.position = Vector3(6.0, 0, 0)
+		cpu.velocity = Vector3.ZERO
+		cpu.percent = 200.0
+		cpu.hitstun = 0.0
+		cpu.invuln = 0.0
+		cpu.shielding = false
+		cpu.take_hit(6.0, Vector3.RIGHT, 1.0, player) # golpe normal
+		_test_flags["kb200"] = cpu.velocity.x
+	elif t > 5.5 and not _test_flags.has("done"):
+		_test_flags["done"] = true
+		_test_flags["ko200"] = cpu.lives == int(_test_flags["lives1"]) - 1
+		print("SMASH_BALANCE_TEST kb150=", snappedf(_test_flags.get("kb150", 0.0), 0.1),
+				" ko150=", _test_flags.get("ko150"),
+				" kb200=", snappedf(_test_flags.get("kb200", 0.0), 0.1),
+				" ko200=", _test_flags.get("ko200"),
+				" cpu_lives=", cpu.lives, " lives1=", _test_flags.get("lives1"),
+				" cpu_pos=", cpu.position, " state=", state)
+		get_tree().quit()
 
 
 func _run_stage_test(delta: float) -> void:
@@ -2496,9 +2554,12 @@ func _update_ai(delta: float) -> void:
 	if offstage:
 		var to_center := Vector3(-cpu.position.x, 0, -cpu.position.z)
 		_ai_move = to_center.normalized() if to_center.length() > 0.1 else Vector3.ZERO
-		if cpu.velocity.y < 0.5 and cpu.jumps_left > 0:
+		# A % alto la recuperación de la IA falla a veces: no es perfecta.
+		var fumble: bool = cpu.percent >= 130.0 and randf() < 0.45
+		if cpu.velocity.y < 0.5 and cpu.jumps_left > 0 and not fumble:
 			_ai_jump = true
-		elif cpu.velocity.y < -1.0 and cpu.jumps_left <= 0 and not cpu.recovery_used:
+		elif cpu.velocity.y < -1.0 and cpu.jumps_left <= 0 \
+				and not cpu.recovery_used and not fumble:
 			_ai_special = true
 			_ai_special_up = true
 		return
@@ -2506,7 +2567,9 @@ func _update_ai(delta: float) -> void:
 	# Defensa: escudo si el jugador ataca/carga cerca, esquiva a veces.
 	var player_threat: bool = dist < 3.0 and (player._windup > 0.0 \
 			or player._charging or player._roll_timer > 0.0)
-	if player_threat and cpu.on_ground and randf() < 0.72 * _ai_factor:
+	var shield_chance := 0.72 * _ai_factor \
+			* (0.4 if cpu.percent >= 110.0 else 1.0) # a % alto, menos escudo
+	if player_threat and cpu.on_ground and randf() < shield_chance:
 		if randf() < 0.3:
 			_ai_move = Vector3(-to_player.z, 0, to_player.x).normalized() \
 					* (1.0 if randf() < 0.5 else -1.0)
@@ -2571,8 +2634,10 @@ func _check_river(f: Node3D) -> void:
 	var fell: bool = (absf(f.position.x) < 3.6 and absf(f.position.z) < 11.0 \
 			and f.position.y < -1.1) if current_stage == "banana" else \
 			(absf(f.position.x) < 14.5 and f.position.y < -2.6)
+	if fell and f.percent >= 160.0:
+		return # a % alto no hay rescate: caer es KO, como en Smash
 	if fell:
-		f.percent += 6.0
+		f.percent = minf(999.0, f.percent + 6.0)
 		var side := 1.0 if f.position.x >= 0.0 else -1.0
 		f.position = Vector3(side * 4.6, 2.2, clampf(f.position.z, -4.0, 4.0))
 		f.velocity = Vector3(side * 2.0, 7.0, 0)
@@ -2931,7 +2996,8 @@ func _break_crate(it: Dictionary, attacker: Node3D) -> void:
 	it.node.queue_free()
 	_burst(pos, Color(0.72, 0.52, 0.3), 20, 6.0, 1.1)
 	play_sfx("crate")
-	var drop: String = ["bat", "heart", "star", "bomb", "apple"][randi() % 5]
+	var drop: String = ["bat", "star", "bomb", "bat", "star", "apple",
+			"bomb", "heart"][randi() % 8] # la caja casi nunca cura
 	_spawn_item(drop, pos + Vector3(0, 0.8, 0))
 
 

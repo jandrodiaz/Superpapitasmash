@@ -483,6 +483,9 @@ func step(delta: float, move_dir: Vector3, jump_pressed: bool,
 			facing = int(signf(move_dir.x))
 		var target_v := move_dir * MOVE_SPEED
 		var accel := 60.0 if on_ground else 26.0
+		if not on_ground and absf(velocity.x) > MOVE_SPEED \
+				and signf(target_v.x) != signf(velocity.x):
+			accel = 7.0 # el impulso de un lanzamiento no se frena en el aire
 		if recovery_timer > 0.0:
 			accel = 12.0 # tras el Up-B se cae con poco control, como en Smash
 		velocity.x = move_toward(velocity.x, target_v.x, accel * delta)
@@ -531,7 +534,7 @@ func step(delta: float, move_dir: Vector3, jump_pressed: bool,
 		velocity.z = move_toward(velocity.z, 0.0, 70.0 * delta)
 	elif stunned and hitstun > 0.0:
 		var hs := Vector2(velocity.x, velocity.z).length()
-		var drag := (2.6 if on_ground else 1.15) + hs * 0.055
+		var drag := (2.6 if on_ground else 0.7) + hs * 0.02
 		var f := exp(-drag * delta)
 		velocity.x *= f
 		velocity.z *= f
@@ -908,19 +911,21 @@ func take_hit(damage: float, dir: Vector3, knock_scale: float,
 		if shield_health <= 0.0:
 			_break_shield()
 		return true
-	percent += damage
-	# Knockback suave: a % bajo/medio un golpe normal apenas desplaza y
-	# la trayectoria es más horizontal que vertical; solo a % alto o con
-	# smash cargado/Final Smash (knock_scale grande) lanza de verdad.
-	var kb := (3.1 + percent * 0.072) * knock_scale
+	percent = minf(999.0, percent + damage)
+	# Knockback: suave a % bajo/medio (enlaza combos, no te manda
+	# volando), pero escala fuerte pasado el 80%: a 150% un golpe
+	# normal ya lanza fuera y a 200% cualquier golpe es KO, como en
+	# Smash. Antes crecía tan despacio que el rival aguantaba al 300%.
+	var over := maxf(0.0, percent - 80.0)
+	var kb := (3.1 + percent * 0.06 + over * 0.14) * knock_scale
 	var d := dir
 	d.y = 0.0
 	d.z = 0.0
 	d = d.normalized() if d.length() > 0.05 else Vector3.RIGHT
 	velocity.x = d.x * kb
 	velocity.z = d.z * kb
-	velocity.y = (2.5 + percent * 0.042) * knock_scale
-	hitstun = minf(0.34 + percent * 0.0038, 0.85) # a % bajo enlaza combos
+	velocity.y = (2.5 + percent * 0.035 + over * 0.045) * knock_scale
+	hitstun = minf(0.34 + percent * 0.0045, 1.25) # a % bajo enlaza combos
 	_roll_timer = 0.0
 	_windup = 0.0
 	_charging = false
