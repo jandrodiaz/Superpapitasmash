@@ -1,8 +1,12 @@
-# Godot 4
+# Dependencies & Vite build
+node_modules/
+dist/
+dev-dist/
+*.local
+
+# Old Godot export / archives
 .godot/
 *.import
-
-# Exportaciones
 build/
 exports/
 *.pck
