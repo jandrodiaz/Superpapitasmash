@@ -1,0 +1,1905 @@
+import * as THREE from 'three';
+import { SoundEngine } from './audio';
+import { Fighter } from './fighter';
+import { Projectile, type ProjectileKind } from './projectile';
+import { buildStage, type StageObjects } from './stages';
+import { createLabelSprite } from './textures';
+import {
+  ARENA_RADIUS,
+  BLAST_RADIUS,
+  BLAST_Y_HIGH,
+  BLAST_Y_LOW,
+  CHAR_NAMES,
+  CHAR_ORDER,
+  ITEM_NAMES,
+  ITEM_ROTATION,
+  STAGE_NAMES,
+  type CharId,
+  type FighterLike,
+  type GameHost,
+  type GameMode,
+  type GameSnapshot,
+  type GameState,
+  type ItemKind,
+  type OverAction,
+  type Platform,
+} from './types';
+
+interface ItemEntity {
+  node: THREE.Group;
+  kind: ItemKind;
+  vel: THREE.Vector3;
+  health: number;
+  landed: boolean;
+  bob: number;
+  thrown: boolean;
+  owner: FighterLike | null;
+  life: number;
+}
+
+interface FinalEffect {
+  kind: CharId;
+  owner: FighterLike;
+  target: FighterLike;
+  timer: number;
+  spawned: number;
+}
+
+interface HazardEntity {
+  node: THREE.Group;
+  kind: string;
+  owner: FighterLike;
+  target: FighterLike;
+  vel: THREE.Vector3;
+  damage: number;
+  knock: number;
+  radius: number;
+  life: number;
+  hitDone: boolean;
+}
+
+interface RollingBarrel {
+  node: THREE.Group;
+  dir: number;
+  hit: Set<Fighter>;
+}
+
+interface TrailEntity {
+  node: THREE.Mesh;
+  life: number;
+  maxLife: number;
+  size: number;
+}
+
+interface SparkEntity {
+  node: THREE.Mesh;
+  life: number;
+}
+
+interface ParticleEntity {
+  mesh: THREE.Mesh;
+  vel: THREE.Vector3;
+  life: number;
+  maxLife: number;
+  gravity: number;
+  baseScale: number;
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
+function hexCss(hex: number): string {
+  return '#' + hex.toString(16).padStart(6, '0');
+}
+
+export class GameEngine implements GameHost {
+  private container: HTMLElement;
+  private onSnapshot: (snap: GameSnapshot) => void;
+  private renderer: THREE.WebGLRenderer;
+  private scene = new THREE.Scene();
+  private camera: THREE.PerspectiveCamera;
+  private sound = new SoundEngine();
+
+  private basePlatforms: Platform[] = [
+    { centerX: -7.2, centerZ: 0, radius: 6.2, top: 0.0 },
+    { centerX: 7.2, centerZ: 0, radius: 6.2, top: 0.0 },
+    { centerX: 0, centerZ: 0, radius: 3.4, top: -0.9 },
+    { centerX: -7.2, centerZ: -3.4, radius: 2.4, top: 3.1 },
+    { centerX: 7.2, centerZ: -3.4, radius: 2.4, top: 3.1 },
+  ];
+  private platforms: Platform[] = [];
+  private stage: StageObjects | null = null;
+  private currentStage: CharId = 'banana';
+
+  private player: Fighter | null = null;
+  private cpu: Fighter | null = null;
+  private fighters: Fighter[] = [];
+  private projectiles: Projectile[] = [];
+  private items: ItemEntity[] = [];
+  private finalEffects: FinalEffect[] = [];
+  private hazards: HazardEntity[] = [];
+  private rollingBarrels: RollingBarrel[] = [];
+  private trails: TrailEntity[] = [];
+  private sparks: SparkEntity[] = [];
+  private particles: ParticleEntity[] = [];
+  private heldVisuals = new Map<Fighter, { kind: string; node: THREE.Group }>();
+  private respawnPlatforms = new Map<Fighter, THREE.Group>();
+
+  private state: GameState = 'menu';
+  private gameMode: GameMode = 'arcade';
+  private playerChar: CharId = 'banana';
+  private cpuChar: CharId = 'faba';
+  private arcadeOrder: CharId[] = [];
+  private arcadeLevel = 0;
+  private bossLevel = false;
+  private aiFactor = 1.0;
+
+  private levelLabel = '';
+  private banner = '';
+  private bannerTimer = 0;
+  private versusTimer = 0;
+  private versusTitle = '';
+  private versusSub = '';
+  private countdownTimer = 0;
+  private countdownLast = 4;
+  private overVisible = false;
+  private overTitle = '';
+  private overSubtitle = '';
+  private overPrimaryText = 'Revancha';
+  private overSecondaryText = 'Cambiar luchador';
+  private overAction: OverAction = 'rematch';
+
+  private itemTimer = 5;
+  private itemIndex = 0;
+  private itemKindNext: ItemKind = ITEM_ROTATION[0];
+  private stageTime = 0;
+  private ghostDir = 1;
+  private ghostCd = new Map<Fighter, number>();
+  private cannonCd = new Map<Fighter, number>();
+  private windTimer = 9;
+  private windActive = 0;
+  private windDir = 1;
+  private barrelTimer = 5;
+
+  // Camera
+  private camYaw = 0;
+  private camPitch = 0.24;
+  private camZoom = 1.0;
+  private camDragging = false;
+  private camLastX = 0;
+  private camLastY = 0;
+  private shake = 0;
+  private zoomPulse = 0;
+  private slowmoTimer = 0;
+  private timeFactor = 1;
+
+  // AI state
+  private aiMove = new THREE.Vector3();
+  private aiJump = false;
+  private aiAttack = false;
+  private aiSpecial = false;
+  private aiTimer = 0;
+  private aiShieldHeld = false;
+  private aiShieldPressed = false;
+  private aiAttackHeld = false;
+  private aiGrab = false;
+  private aiSpecialUp = false;
+  private aiHoldAttack = 0;
+  private aiShieldTime = 0;
+
+  // Input state
+  private keys = new Set<string>();
+  private touch = { jump: false, attack: false, special: false, shield: false };
+  private joyValue = { x: 0, y: 0 };
+  private prevJump = false;
+  private prevAttack = false;
+  private prevSpecial = false;
+  private prevShield = false;
+
+  // Shared particle geometry
+  private particleGeo = new THREE.SphereGeometry(0.14, 6, 4);
+  private trailGeo = new THREE.SphereGeometry(0.5, 8, 6);
+  private sparkGeo = new THREE.SphereGeometry(0.3, 10, 6);
+
+  private rafId = 0;
+  private lastTime = 0;
+  private accumulator = 0;
+  private snapshotTimer = 0;
+  private disposed = false;
+
+  constructor(container: HTMLElement, onSnapshot: (snap: GameSnapshot) => void) {
+    this.container = container;
+    this.onSnapshot = onSnapshot;
+
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 0.96;
+    container.appendChild(this.renderer.domElement);
+
+    this.camera = new THREE.PerspectiveCamera(46, 16 / 9, 0.2, 200);
+    this.camera.position.set(0, 9, 24);
+    this.camera.lookAt(0, 1.2, 0);
+
+    this.buildLights();
+    this.loadStage('banana');
+    this.createFighters('banana', 'faba');
+    this.handleResize();
+    this.bindEvents();
+    this.emitSnapshot();
+
+    this.lastTime = performance.now();
+    this.rafId = requestAnimationFrame(this.loop);
+  }
+
+  private buildLights(): void {
+    const hemi = new THREE.HemisphereLight(0xaed0ff, 0x557799, 0.72);
+    this.scene.add(hemi);
+
+    const sun = new THREE.DirectionalLight(0xfff0d1, 1.65);
+    sun.position.set(-14, 24, 18);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(1024, 1024);
+    sun.shadow.camera.near = 2;
+    sun.shadow.camera.far = 70;
+    const d = 22;
+    sun.shadow.camera.left = -d;
+    sun.shadow.camera.right = d;
+    sun.shadow.camera.top = d;
+    sun.shadow.camera.bottom = -d;
+    this.scene.add(sun);
+
+    const fill = new THREE.DirectionalLight(0xa6ccff, 0.4);
+    fill.position.set(16, 10, -14);
+    this.scene.add(fill);
+  }
+
+  private loadStage(stageId: CharId): void {
+    if (this.stage) {
+      this.scene.remove(this.stage.root);
+    }
+    this.clearRollingBarrels();
+    this.ghostCd.clear();
+    this.cannonCd.clear();
+    this.stageTime = 0;
+    this.ghostDir = 1;
+    this.windTimer = 9;
+    this.windActive = 0;
+    this.barrelTimer = 5;
+
+    this.platforms = this.basePlatforms.map((p) => ({ ...p }));
+    this.currentStage = stageId;
+    this.stage = buildStage(stageId, this.basePlatforms);
+    if (this.stage.dynamicPlatform) {
+      this.platforms.push(this.stage.dynamicPlatform);
+    }
+    this.scene.add(this.stage.root);
+    this.scene.background = new THREE.Color(this.stage.skyColor);
+  }
+
+  private clearRollingBarrels(): void {
+    for (const rb of this.rollingBarrels) {
+      this.scene.remove(rb.node);
+    }
+    this.rollingBarrels = [];
+  }
+
+  private createFighters(pChar: CharId, cChar?: CharId): void {
+    for (const f of this.fighters) this.scene.remove(f.group);
+    this.fighters = [];
+    for (const p of this.projectiles) this.scene.remove(p.group);
+    this.projectiles = [];
+    for (const it of this.items) this.scene.remove(it.node);
+    this.items = [];
+    for (const hz of this.hazards) this.scene.remove(hz.node);
+    this.hazards = [];
+    this.finalEffects = [];
+    for (const v of this.heldVisuals.values()) this.scene.remove(v.node);
+    this.heldVisuals.clear();
+    for (const rp of this.respawnPlatforms.values()) this.scene.remove(rp);
+    this.respawnPlatforms.clear();
+
+    this.itemTimer = 5;
+    this.itemIndex = 0;
+    this.itemKindNext = ITEM_ROTATION[0];
+
+    this.playerChar = pChar;
+    if (cChar) {
+      this.cpuChar = cChar;
+    } else {
+      const others = CHAR_ORDER.filter((c) => c !== pChar);
+      this.cpuChar = others[Math.floor(Math.random() * others.length)];
+    }
+
+    this.player = new Fighter(this.playerChar, this.platforms, this);
+    this.scene.add(this.player.group);
+    this.player.resetForMatch(new THREE.Vector3(-6, 0, 0), 1);
+
+    this.cpu = new Fighter(this.cpuChar, this.platforms, this);
+    this.scene.add(this.cpu.group);
+    this.cpu.resetForMatch(new THREE.Vector3(6, 0, 0), -1);
+
+    this.fighters = [this.player, this.cpu];
+    this.emitSnapshot();
+  }
+
+  // --------------------------------------------------- public UI actions --
+
+  public unlockAudio(): void {
+    this.sound.unlock();
+  }
+
+  public toggleMute(): void {
+    this.sound.toggleMute();
+    this.emitSnapshot();
+  }
+
+  public toggleMode(): void {
+    this.unlockAudio();
+    this.gameMode = this.gameMode === 'arcade' ? 'single' : 'arcade';
+    this.emitSnapshot();
+  }
+
+  public chooseFighter(cid: CharId): void {
+    this.unlockAudio();
+    if (this.gameMode === 'arcade') {
+      this.startArcade(cid);
+    } else {
+      const others = CHAR_ORDER.filter((c) => c !== cid);
+      this.startMatch(cid, others[Math.floor(Math.random() * others.length)]);
+    }
+  }
+
+  public startMatch(pChar: CharId, cChar?: CharId): void {
+    const rival = cChar ?? CHAR_ORDER.filter((c) => c !== pChar)[Math.floor(Math.random() * 4)];
+    this.overVisible = false;
+    this.loadStage(rival);
+    this.createFighters(pChar, rival);
+    this.aiFactor = 1.0;
+    this.levelLabel = `${CHAR_NAMES[rival]} en ${STAGE_NAMES[rival]}`;
+    this.state = 'fight';
+    this.bossLevel = false;
+    this.beginVersusCountdown(`${CHAR_NAMES[pChar]}\nVS\n${CHAR_NAMES[rival]}`, `en ${STAGE_NAMES[rival]}`);
+    this.emitSnapshot();
+  }
+
+  public startArcade(pChar: CharId): void {
+    this.playerChar = pChar;
+    this.gameMode = 'arcade';
+    this.arcadeOrder = CHAR_ORDER.filter((c) => c !== pChar);
+    this.arcadeLevel = 0;
+    this.bossLevel = false;
+    this.startArcadeLevel();
+  }
+
+  private startArcadeLevel(): void {
+    this.overVisible = false;
+    if (this.bossLevel) {
+      this.loadStage('papita');
+      this.createFighters(this.playerChar, 'papita');
+      this.cpu!.setGoldenBoss();
+      this.cpu!.lives = 5;
+      this.aiFactor = 1.38;
+      this.levelLabel = 'JEFE FINAL: Super Papita Dorado en la mansión';
+      this.state = 'fight';
+      this.beginVersusCountdown(
+        `${CHAR_NAMES[this.playerChar]}\nVS\n¡SUPER PAPITA DORADO!`,
+        'Jefe final en la mansión · 5 vidas',
+      );
+      this.emitSnapshot();
+      return;
+    }
+    const rival = this.arcadeOrder[this.arcadeLevel];
+    this.loadStage(rival);
+    this.createFighters(this.playerChar, rival);
+    this.aiFactor = 0.72 + this.arcadeLevel * 0.22;
+    this.levelLabel = `Nivel ${this.arcadeLevel + 1}/${this.arcadeOrder.length + 1}: ${CHAR_NAMES[rival]} en ${STAGE_NAMES[rival]}`;
+    this.state = 'fight';
+    this.beginVersusCountdown(
+      `NIVEL ${this.arcadeLevel + 1}\n${CHAR_NAMES[this.playerChar]} VS ${CHAR_NAMES[rival]}`,
+      `en ${STAGE_NAMES[rival]}`,
+    );
+    this.emitSnapshot();
+  }
+
+  public onOverPrimary(): void {
+    this.unlockAudio();
+    switch (this.overAction) {
+      case 'next_level':
+        this.arcadeLevel += 1;
+        this.startArcadeLevel();
+        break;
+      case 'boss_level':
+        this.bossLevel = true;
+        this.startArcadeLevel();
+        break;
+      case 'retry_level':
+        this.startArcadeLevel();
+        break;
+      case 'arcade_again':
+        this.startArcade(this.playerChar);
+        break;
+      default:
+        this.startMatch(this.playerChar, this.cpuChar);
+    }
+  }
+
+  public backToMenu(): void {
+    this.overVisible = false;
+    this.versusTimer = 0;
+    this.countdownTimer = 0;
+    this.banner = '';
+    this.levelLabel = '';
+    this.loadStage('banana');
+    this.createFighters(this.playerChar, 'faba');
+    this.state = 'menu';
+    this.emitSnapshot();
+  }
+
+  public resetCamera(): void {
+    this.camYaw = 0;
+    this.camPitch = 0.18;
+    this.camZoom = 1.0;
+  }
+
+  public setJoystick(x: number, y: number): void {
+    this.joyValue.x = x;
+    this.joyValue.y = y;
+  }
+
+  public setTouchButton(key: 'jump' | 'attack' | 'special' | 'shield', pressed: boolean): void {
+    if (pressed) this.unlockAudio();
+    this.touch[key] = pressed;
+  }
+
+  private beginVersusCountdown(title: string, sub: string): void {
+    this.versusTitle = title;
+    this.versusSub = sub;
+    this.versusTimer = 1.35;
+    this.countdownTimer = 0;
+    this.countdownLast = 4;
+  }
+
+  // ------------------------------------------------------------- events --
+
+  private handleResize = (): void => {
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    this.renderer.setSize(w, h);
+    this.camera.aspect = w / Math.max(1, h);
+    this.camera.updateProjectionMatrix();
+  };
+
+  private handleKeyDown = (e: KeyboardEvent): void => {
+    this.unlockAudio();
+    if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
+      e.preventDefault();
+    }
+    this.keys.add(e.code);
+    if (e.code === 'KeyC' && !e.repeat) {
+      this.resetCamera();
+    }
+  };
+
+  private handleKeyUp = (e: KeyboardEvent): void => {
+    this.keys.delete(e.code);
+  };
+
+  private handleWheel = (e: WheelEvent): void => {
+    const factor = e.deltaY < 0 ? 0.92 : 1.09;
+    this.camZoom = clamp(this.camZoom * factor, 0.55, 1.6);
+  };
+
+  private handlePointerDown = (e: PointerEvent): void => {
+    this.unlockAudio();
+    if (e.target !== this.renderer.domElement) return;
+    this.camDragging = true;
+    this.camLastX = e.clientX;
+    this.camLastY = e.clientY;
+  };
+
+  private handlePointerMove = (e: PointerEvent): void => {
+    if (!this.camDragging) return;
+    const dx = e.clientX - this.camLastX;
+    const dy = e.clientY - this.camLastY;
+    this.camLastX = e.clientX;
+    this.camLastY = e.clientY;
+    this.camYaw = clamp(this.camYaw - dx * 0.0022, -0.35, 0.35);
+    this.camPitch = clamp(this.camPitch + dy * 0.004, -0.12, 0.75);
+  };
+
+  private handlePointerUp = (): void => {
+    this.camDragging = false;
+  };
+
+  private bindEvents(): void {
+    window.addEventListener('resize', this.handleResize);
+    window.addEventListener('keydown', this.handleKeyDown);
+    window.addEventListener('keyup', this.handleKeyUp);
+    this.renderer.domElement.addEventListener('wheel', this.handleWheel, { passive: true });
+    this.renderer.domElement.addEventListener('pointerdown', this.handlePointerDown);
+    window.addEventListener('pointermove', this.handlePointerMove);
+    window.addEventListener('pointerup', this.handlePointerUp);
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+    cancelAnimationFrame(this.rafId);
+    window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('keydown', this.handleKeyDown);
+    window.removeEventListener('keyup', this.handleKeyUp);
+    this.renderer.domElement.removeEventListener('wheel', this.handleWheel);
+    this.renderer.domElement.removeEventListener('pointerdown', this.handlePointerDown);
+    window.removeEventListener('pointermove', this.handlePointerMove);
+    window.removeEventListener('pointerup', this.handlePointerUp);
+    this.sound.dispose();
+    this.renderer.dispose();
+    if (this.renderer.domElement.parentElement === this.container) {
+      this.container.removeChild(this.renderer.domElement);
+    }
+  }
+
+  // --------------------------------------------------------------- loop --
+
+  private loop = (now: number): void => {
+    if (this.disposed) return;
+    const dt = Math.min(0.05, Math.max(0, (now - this.lastTime) / 1000));
+    this.lastTime = now;
+
+    // 60 Hz fixed physics step
+    this.accumulator += dt;
+    const fixed = 1 / 60;
+    while (this.accumulator >= fixed) {
+      this.fixedUpdate(fixed);
+      this.accumulator -= fixed;
+    }
+
+    // Visual-only ambient animations
+    if (this.stage) {
+      for (const cloud of this.stage.clouds) {
+        cloud.position.x += dt * 0.35;
+        if (cloud.position.x > 30) cloud.position.x = -30;
+      }
+      for (const strip of this.stage.riverStrips) {
+        strip.position.z += dt * 3.2;
+        if (strip.position.z > 13) strip.position.z -= 26;
+      }
+    }
+
+    // Scheduled respawns
+    const nowMs = performance.now();
+    for (const f of this.fighters) {
+      if (f.respawnAtMs !== null && nowMs >= f.respawnAtMs) {
+        f.respawnAtMs = null;
+        if (!f.dead) {
+          const isPlayer = f === this.player;
+          f.respawn(new THREE.Vector3(isPlayer ? -6 : 6, 7.5, 0));
+          f.facingDir.set(isPlayer ? 1 : -1, 0, 0);
+          f.facing = isPlayer ? 1 : -1;
+        }
+      }
+    }
+
+    this.snapshotTimer += dt;
+    if (this.snapshotTimer >= 0.06) {
+      this.snapshotTimer = 0;
+      this.emitSnapshot();
+    }
+
+    this.renderer.render(this.scene, this.camera);
+    this.rafId = requestAnimationFrame(this.loop);
+  };
+
+  private fixedUpdate(delta: number): void {
+    if (this.bannerTimer > 0) {
+      this.bannerTimer -= delta;
+      if (this.bannerTimer <= 0) {
+        this.banner = '';
+        this.emitSnapshot();
+      }
+    }
+
+    if (this.state !== 'fight' || !this.player || !this.cpu) {
+      if (this.player) this.player.animate(delta);
+      if (this.cpu) this.cpu.animate(delta);
+      this.updateCamera(delta);
+      return;
+    }
+
+    if (this.slowmoTimer > 0) {
+      this.slowmoTimer -= delta;
+      this.timeFactor += (0.3 - this.timeFactor) * Math.min(1, delta * 18);
+    } else {
+      this.timeFactor += (1.0 - this.timeFactor) * Math.min(1, delta * 6);
+    }
+    const fdelta = delta * this.timeFactor;
+
+    if (this.versusTimer > 0 || this.countdownTimer > 0) {
+      if (this.versusTimer > 0) {
+        this.versusTimer -= delta;
+        if (this.versusTimer <= 0) {
+          this.countdownTimer = 1.65;
+          this.countdownLast = 4;
+          this.emitSnapshot();
+        }
+      } else {
+        this.countdownTimer -= delta;
+        const n = Math.ceil(this.countdownTimer / 0.55);
+        if (n !== this.countdownLast && n >= 1) {
+          this.countdownLast = n;
+          this.showBanner(String(n), 0.55);
+          this.playSfx('count');
+        }
+        if (this.countdownTimer <= 0) {
+          this.showBanner('¡A LUCHAR!', 0.9);
+          this.playSfx('go');
+        }
+      }
+      this.player.animate(delta);
+      this.cpu.animate(delta);
+      this.updateCamera(delta);
+      return;
+    }
+
+    const input = this.readPlayerInput();
+    if (input.attack && this.player.heldItem !== '' && !this.player.grabbing) {
+      this.useHeldItem(this.player, this.cpu);
+      input.attack = false;
+      input.extra.attackHeld = false;
+    }
+    this.player.step(fdelta, input.move, input.jump, input.attack, input.special, this.cpu, input.extra);
+
+    this.updateAi(fdelta);
+    if (this.aiAttack && this.cpu.heldItem !== '' && !this.cpu.grabbing) {
+      this.useHeldItem(this.cpu, this.player);
+      this.aiAttack = false;
+      this.aiAttackHeld = false;
+    }
+    this.cpu.step(fdelta, this.aiMove, this.aiJump, this.aiAttack, this.aiSpecial, this.player, {
+      shieldHeld: this.aiShieldHeld,
+      shieldPressed: this.aiShieldPressed,
+      attackHeld: this.aiAttackHeld,
+      grabPressed: this.aiGrab,
+      specialUp: this.aiSpecialUp,
+      dropThrough: false,
+      jumpHeld: this.aiJump,
+      fastFall: false,
+    });
+
+    this.separateFighters();
+    this.updateItems(fdelta);
+    this.updateStageHazards(fdelta);
+    this.updateHeldVisuals();
+    this.updateRespawnPlatforms();
+    this.updateFinals(fdelta);
+
+    this.aiJump = false;
+    this.aiAttack = false;
+    this.aiSpecial = false;
+    this.aiShieldPressed = false;
+    this.aiGrab = false;
+    this.aiSpecialUp = false;
+
+    for (let i = this.projectiles.length - 1; i >= 0; i--) {
+      const p = this.projectiles[i];
+      if (!p.step(fdelta)) {
+        this.scene.remove(p.group);
+        this.projectiles.splice(i, 1);
+      }
+    }
+
+    for (let i = this.trails.length - 1; i >= 0; i--) {
+      const tr = this.trails[i];
+      tr.life -= delta;
+      const k = clamp(tr.life / tr.maxLife, 0, 1);
+      tr.node.scale.setScalar(tr.size * k);
+      (tr.node.material as THREE.MeshBasicMaterial).opacity = 0.4 * k;
+      if (tr.life <= 0) {
+        this.scene.remove(tr.node);
+        (tr.node.material as THREE.Material).dispose();
+        this.trails.splice(i, 1);
+      }
+    }
+
+    for (let i = this.sparks.length - 1; i >= 0; i--) {
+      const s = this.sparks[i];
+      s.life -= delta;
+      s.node.scale.setScalar(1 + (0.28 - s.life) * 6);
+      if (s.life <= 0) {
+        this.scene.remove(s.node);
+        (s.node.material as THREE.Material).dispose();
+        this.sparks.splice(i, 1);
+      }
+    }
+
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const pt = this.particles[i];
+      pt.life -= delta;
+      pt.vel.y += pt.gravity * delta;
+      pt.mesh.position.addScaledVector(pt.vel, delta);
+      const k = clamp(pt.life / pt.maxLife, 0, 1);
+      pt.mesh.scale.setScalar(pt.baseScale * k);
+      if (pt.life <= 0) {
+        this.scene.remove(pt.mesh);
+        (pt.mesh.material as THREE.Material).dispose();
+        this.particles.splice(i, 1);
+      }
+    }
+
+    this.checkRiver(this.player);
+    this.checkRiver(this.cpu);
+    this.checkBlastZones(this.player);
+    this.checkBlastZones(this.cpu);
+    this.updateCamera(delta);
+  }
+
+  private readPlayerInput() {
+    let sx = this.joyValue.x;
+    let sy = this.joyValue.y;
+
+    let kx = 0;
+    let ky = 0;
+    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) kx -= 1;
+    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) kx += 1;
+    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) ky -= 1;
+    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) ky += 1;
+    if (kx !== 0 || ky !== 0) {
+      const len = Math.hypot(kx, ky);
+      sx = kx / len;
+      sy = ky / len;
+    }
+
+    const gp = navigator.getGamepads?.()?.[0];
+    let gpJump = false;
+    let gpAttack = false;
+    let gpSpecial = false;
+    let gpShield = false;
+    let gpGrab = false;
+    if (gp) {
+      const gx = gp.axes[0] ?? 0;
+      const gy = gp.axes[1] ?? 0;
+      if (Math.hypot(gx, gy) > 0.25) {
+        const len = Math.min(1, Math.hypot(gx, gy));
+        const n = Math.hypot(gx, gy);
+        sx = (gx / n) * len;
+        sy = (gy / n) * len;
+      }
+      gpJump = Boolean(gp.buttons[0]?.pressed);
+      gpAttack = Boolean(gp.buttons[2]?.pressed);
+      gpSpecial = Boolean(gp.buttons[1]?.pressed);
+      gpShield = Boolean(gp.buttons[4]?.pressed || gp.buttons[5]?.pressed);
+      gpGrab = Boolean(gp.buttons[3]?.pressed);
+    }
+
+    const jumpNow = this.keys.has('Space') || this.touch.jump || gpJump;
+    const attackNow = this.keys.has('KeyJ') || this.keys.has('KeyZ') || this.touch.attack || gpAttack;
+    const specialNow = this.keys.has('KeyK') || this.keys.has('KeyX') || this.touch.special || gpSpecial;
+    const shieldNow =
+      this.keys.has('KeyL') || this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touch.shield || gpShield;
+    const grabNow = this.keys.has('KeyU') || gpGrab || (shieldNow && attackNow && !this.prevAttack);
+    const attackPressed = attackNow && !this.prevAttack;
+
+    const result = {
+      move: new THREE.Vector3(clamp(sx, -1, 1), 0, 0),
+      jump: jumpNow && !this.prevJump,
+      attack: attackPressed && !grabNow,
+      special: specialNow && !this.prevSpecial,
+      extra: {
+        shieldHeld: shieldNow,
+        shieldPressed: shieldNow && !this.prevShield,
+        attackHeld: attackNow && !shieldNow,
+        grabPressed: grabNow,
+        specialUp: sy < -0.42,
+        dropThrough: sy > 0.62,
+        jumpHeld: jumpNow,
+        fastFall: sy > 0.55,
+      },
+    };
+    this.prevJump = jumpNow;
+    this.prevAttack = attackNow;
+    this.prevSpecial = specialNow;
+    this.prevShield = shieldNow;
+    return result;
+  }
+
+  private updateAi(delta: number): void {
+    const cpu = this.cpu!;
+    const player = this.player!;
+
+    if (this.aiHoldAttack > 0) {
+      this.aiHoldAttack -= delta;
+      this.aiAttackHeld = this.aiHoldAttack > 0;
+    } else {
+      this.aiAttackHeld = false;
+    }
+    if (this.aiShieldTime > 0) {
+      this.aiShieldTime -= delta;
+      this.aiShieldHeld = this.aiShieldTime > 0;
+    } else {
+      this.aiShieldHeld = false;
+    }
+    this.aiTimer -= delta;
+    if (this.aiTimer > 0 || cpu.respawnTimer > 0) return;
+    this.aiTimer = 0.16 / this.aiFactor;
+
+    const toPlayer = player.position.clone().sub(cpu.position);
+    const dy = toPlayer.y;
+    toPlayer.y = 0;
+    const dist = toPlayer.length();
+    const radial = Math.hypot(cpu.position.x, cpu.position.z);
+    const offstage = radial > ARENA_RADIUS + 0.4 || cpu.position.y < -1.5;
+
+    if (cpu.finalReady && dist < 8.5 && cpu.onGround) {
+      this.aiSpecial = true;
+      return;
+    }
+    if (offstage) {
+      const toCenter = new THREE.Vector3(-cpu.position.x, 0, 0);
+      this.aiMove = toCenter.length() > 0.1 ? toCenter.normalize() : new THREE.Vector3();
+      const fumble = cpu.percent >= 130 && Math.random() < 0.45;
+      if (cpu.velocity.y < 0.5 && cpu.jumpsLeft > 0 && !fumble) {
+        this.aiJump = true;
+      } else if (cpu.velocity.y < -1.0 && cpu.jumpsLeft <= 0 && !cpu.recoveryUsed && !fumble) {
+        this.aiSpecial = true;
+        this.aiSpecialUp = true;
+      }
+      return;
+    }
+
+    const playerThreat = dist < 3.0 && (player.windup > 0 || player.charging || player.rollTimer > 0);
+    const shieldChance = 0.72 * this.aiFactor * (cpu.percent >= 110 ? 0.4 : 1.0);
+    if (playerThreat && cpu.onGround && Math.random() < shieldChance) {
+      if (Math.random() < 0.3) {
+        this.aiMove.set(Math.random() < 0.5 ? -1 : 1, 0, 0);
+        this.aiShieldPressed = true;
+        this.aiShieldHeld = true;
+        this.aiShieldTime = 0.12;
+      } else {
+        this.aiShieldHeld = true;
+        this.aiShieldTime = 0.35 + Math.random() * 0.45;
+        this.aiMove.set(0, 0, 0);
+      }
+      return;
+    }
+
+    for (const it of this.items) {
+      const toItem = it.node.position.clone().sub(cpu.position);
+      toItem.y = 0;
+      if (
+        toItem.length() < 6.5 &&
+        (['smash_ball', 'bat', 'bomb', 'star', 'crate'].includes(it.kind) || cpu.percent > 45)
+      ) {
+        this.aiMove = toItem.length() > 0.05 ? toItem.normalize() : new THREE.Vector3();
+        if ((it.kind === 'smash_ball' || it.kind === 'crate') && toItem.length() < 2.1 && Math.random() < 0.85) {
+          this.aiAttack = true;
+          this.aiAttackHeld = true;
+          this.aiHoldAttack = 0.08;
+        }
+        return;
+      }
+    }
+
+    if (dist > 1.55) {
+      this.aiMove = toPlayer.length() > 0.05 ? toPlayer.normalize() : new THREE.Vector3();
+      if (radial > ARENA_RADIUS - 1.2 && Math.hypot(player.position.x, player.position.z) > ARENA_RADIUS) {
+        this.aiMove.set(-Math.sign(cpu.position.x || 1), 0, 0);
+      }
+      if (dist < 4.2 && cpu.onGround && Math.random() < (player.percent > 70 ? 0.16 : 0.05)) {
+        this.aiAttack = true;
+        this.aiAttackHeld = true;
+        this.aiHoldAttack = 0.45 + Math.random() * 0.5;
+        this.aiMove.set(0, 0, 0);
+      }
+    } else {
+      this.aiMove.set(0, 0, 0);
+      if (dist > 0.05) {
+        cpu.facingDir.set(Math.sign(toPlayer.x), 0, 0);
+        cpu.facing = cpu.facingDir.x;
+      }
+      const roll = Math.random();
+      if (player.shielding && roll < 0.55) {
+        this.aiGrab = true;
+      } else if (roll < 0.68 * this.aiFactor) {
+        this.aiAttack = true;
+        this.aiAttackHeld = true;
+        this.aiHoldAttack = 0.08;
+      }
+    }
+
+    if (dy > 1.8 && dist < 3.4 && cpu.onGround && Math.random() < 0.8) this.aiJump = true;
+    else if (!cpu.onGround && dy > 2.6 && cpu.jumpsLeft > 0 && Math.random() < 0.5) this.aiJump = true;
+
+    if (dist > 3.2 && dist < 9.0 && Math.abs(dy) < 2.2 && Math.random() < 0.4 * this.aiFactor) {
+      this.aiSpecial = true;
+    }
+    if (Math.random() < 0.04) this.aiJump = true;
+  }
+
+  private separateFighters(): void {
+    const p = this.player!;
+    const c = this.cpu!;
+    if (p.respawnTimer > 0 || c.respawnTimer > 0) return;
+    const dx = c.position.x - p.position.x;
+    const dy = c.position.y - p.position.y;
+    if (Math.abs(dy) > 1.6) return;
+    const dist = Math.abs(dx);
+    const minDist = 1.05;
+    if (dist >= minDist) return;
+    const axis = dx >= 0 ? 1 : -1;
+    const push = (minDist - dist) * 0.5;
+    p.position.x -= axis * push;
+    c.position.x += axis * push;
+    if (p.velocity.x * -axis < 0) p.velocity.x = 0;
+    if (c.velocity.x * axis < 0) c.velocity.x = 0;
+  }
+
+  private checkRiver(f: Fighter): void {
+    if (f.respawnTimer > 0 || f.dead) return;
+    const fell =
+      this.currentStage === 'banana'
+        ? Math.abs(f.position.x) < 3.6 && Math.abs(f.position.z) < 11 && f.position.y < -1.1
+        : Math.abs(f.position.x) < 14.5 && f.position.y < -2.6;
+    if (fell && f.percent >= 160) return;
+    if (fell) {
+      f.percent = Math.min(999, f.percent + 6);
+      const side = f.position.x >= 0 ? 1 : -1;
+      f.position.set(side * 4.6, 2.2, 0);
+      f.velocity.set(side * 2, 7, 0);
+      f.hitstun = 0.25;
+      f.invuln = Math.max(f.invuln, 0.8);
+      f.jumpsLeft = 2;
+      f.recoveryUsed = false;
+      this.spawnHitSpark(new THREE.Vector3(0, -0.6, 0), 0x66bfff);
+      this.showBannerText(this.currentStage === 'banana' ? '¡AL RÍO! +6%' : '¡DE VUELTA! +6%', 0.8);
+    }
+  }
+
+  private checkBlastZones(f: Fighter): void {
+    if (this.state !== 'fight' || f.respawnTimer > 0 || f.dead) return;
+    const out = Math.abs(f.position.x) > BLAST_RADIUS || f.position.y < BLAST_Y_LOW || f.position.y > BLAST_Y_HIGH;
+    if (!out) return;
+    f.lives -= 1;
+    const clamped = new THREE.Vector3(
+      clamp(f.position.x, -15, 15),
+      clamp(f.position.y, -6, 13),
+      0,
+    );
+    this.spawnKoBurst(clamped, f.accent);
+    this.playSfx('ko');
+    this.shake = Math.max(this.shake, 0.55);
+    this.zoomPulse = Math.max(this.zoomPulse, 0.07);
+    this.slowmoTimer = f.lives <= 1 ? 0.95 : 0.55;
+    if (f.lives <= 0) {
+      this.showBanner('¡K.O.!', 1.4);
+      f.dead = true;
+      f.group.visible = false;
+      this.endMatch(f === this.player ? this.cpu! : this.player!);
+    } else {
+      f.respawnTimer = 1.1;
+      f.velocity.set(0, 0, 0);
+      f.respawnAtMs = performance.now() + 1100;
+      this.showBanner(`¡K.O.! ${f.displayName} pierde una vida`, 1.3);
+    }
+    this.emitSnapshot();
+  }
+
+  private endMatch(winner: Fighter): void {
+    this.state = 'over';
+    this.banner = '';
+    if (this.gameMode === 'arcade' && this.arcadeOrder.length > 0) {
+      if (winner === this.player && this.bossLevel) {
+        this.overTitle = `¡CAMPEÓN: ${this.player.displayName.toUpperCase()}!`;
+        this.overSubtitle = '¡Has vencido al Super Papita Dorado!';
+        this.overPrimaryText = 'Jugar otra vez';
+        this.overAction = 'arcade_again';
+      } else if (winner === this.player && this.arcadeLevel >= this.arcadeOrder.length - 1) {
+        this.overTitle = '¡ÚLTIMO NIVEL SUPERADO!';
+        this.overSubtitle = 'Queda el jefe final: Super Papita Dorado en la mansión.';
+        this.overPrimaryText = '¡A por el jefe!';
+        this.overAction = 'boss_level';
+      } else if (winner === this.player) {
+        const nextRival = this.arcadeOrder[this.arcadeLevel + 1];
+        this.overTitle = `¡NIVEL ${this.arcadeLevel + 1} SUPERADO!`;
+        this.overSubtitle = `Siguiente: ${CHAR_NAMES[nextRival]} en ${STAGE_NAMES[nextRival]}`;
+        this.overPrimaryText = 'Siguiente nivel';
+        this.overAction = 'next_level';
+      } else {
+        this.overTitle = `¡GANA ${this.cpu!.displayName.toUpperCase()}!`;
+        this.overSubtitle = this.bossLevel
+          ? 'Jefe final en la mansión. ¡A reintentarlo!'
+          : `Nivel ${this.arcadeLevel + 1}: ${CHAR_NAMES[this.cpuChar]} en ${STAGE_NAMES[this.cpuChar]}. ¡A reintentarlo!`;
+        this.overPrimaryText = 'Reintentar nivel';
+        this.overAction = 'retry_level';
+      }
+      this.overSecondaryText = 'Cambiar luchador';
+    } else {
+      this.overTitle = `¡GANA ${winner.displayName.toUpperCase()}!`;
+      this.overSubtitle = '';
+      this.overPrimaryText = 'Revancha';
+      this.overAction = 'rematch';
+      this.overSecondaryText = 'Cambiar luchador';
+    }
+    this.overVisible = true;
+    this.emitSnapshot();
+  }
+
+  // -------------------------------------------------------------- items --
+
+  private makeItemVisual(kind: ItemKind): THREE.Group {
+    const g = new THREE.Group();
+    const addMesh = (
+      geo: THREE.BufferGeometry,
+      color: number,
+      pos: [number, number, number] = [0, 0, 0],
+      rot: [number, number, number] = [0, 0, 0],
+      scl: [number, number, number] = [1, 1, 1],
+      basic = false,
+    ) => {
+      const mat = basic
+        ? new THREE.MeshBasicMaterial({ color })
+        : new THREE.MeshStandardMaterial({ color, roughness: 0.55 });
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(pos[0], pos[1], pos[2]);
+      m.rotation.set(rot[0], rot[1], rot[2]);
+      m.scale.set(scl[0], scl[1], scl[2]);
+      g.add(m);
+    };
+
+    switch (kind) {
+      case 'smash_ball':
+        addMesh(new THREE.SphereGeometry(0.62, 16, 12), 0x4dccff, [0, 0, 0], [0, 0, 0], [1, 1, 1], true);
+        addMesh(new THREE.BoxGeometry(0.2, 1.3, 0.2), 0x0d0d1a);
+        addMesh(new THREE.BoxGeometry(1.3, 0.2, 0.2), 0x0d0d1a);
+        break;
+      case 'bat':
+        addMesh(new THREE.CylinderGeometry(0.3, 0.36, 1.7, 12), 0xebad57, [0, 0.45, 0], [0, 0, 0.5]);
+        addMesh(new THREE.SphereGeometry(0.38, 12, 8), 0xfac76b, [-0.42, 1.18, 0]);
+        addMesh(new THREE.CylinderGeometry(0.11, 0.13, 0.7, 10), 0x8c5c2e, [0.42, -0.35, 0], [0, 0, 0.5]);
+        break;
+      case 'bomb':
+        addMesh(new THREE.SphereGeometry(0.55, 14, 10), 0x1f1f2e);
+        addMesh(new THREE.SphereGeometry(0.18, 8, 6), 0xbfd9ff, [-0.2, 0.22, 0.45]);
+        addMesh(new THREE.CylinderGeometry(0.16, 0.2, 0.3, 10), 0x737380, [0, 0.58, 0]);
+        addMesh(new THREE.SphereGeometry(0.16, 8, 6), 0xffbf33, [0.18, 0.88, 0], [0, 0, 0], [1, 1, 1], true);
+        break;
+      case 'star':
+        for (const rot of [0, Math.PI / 2.5, -Math.PI / 2.5]) {
+          addMesh(new THREE.BoxGeometry(0.34, 1.35, 0.3), 0xffd933, [0, 0, 0], [0, 0, rot], [1, 1, 1], true);
+        }
+        for (const ex of [-0.14, 0.14]) {
+          addMesh(new THREE.SphereGeometry(0.07, 8, 6), 0x1a140d, [ex, 0.12, 0.18]);
+        }
+        break;
+      case 'heart':
+        addMesh(new THREE.SphereGeometry(0.42, 12, 8), 0xf2334d, [-0.28, 0.22, 0]);
+        addMesh(new THREE.SphereGeometry(0.42, 12, 8), 0xf2334d, [0.28, 0.22, 0]);
+        addMesh(new THREE.BoxGeometry(0.78, 0.78, 0.55), 0xf2334d, [0, -0.18, 0], [0, 0, Math.PI / 4]);
+        break;
+      case 'crate':
+        addMesh(new THREE.BoxGeometry(1.25, 1.25, 1.25), 0xb8854d);
+        addMesh(new THREE.BoxGeometry(1.35, 0.22, 1.35), 0x8c6133, [0, 0.52, 0]);
+        addMesh(new THREE.BoxGeometry(1.35, 0.22, 1.35), 0x8c6133, [0, -0.52, 0]);
+        addMesh(new THREE.BoxGeometry(0.22, 1.3, 0.1), 0x8c6133, [0, 0, 0.64], [0, 0, 0.7]);
+        addMesh(new THREE.BoxGeometry(0.22, 1.3, 0.1), 0x8c6133, [0, 0, 0.64], [0, 0, -0.7]);
+        break;
+      default:
+        addMesh(new THREE.SphereGeometry(0.42, 12, 8), 0xe62924, [0, 0, 0], [0, 0, 0], [1, 0.92, 1]);
+        addMesh(new THREE.BoxGeometry(0.09, 0.34, 0.09), 0x66401f, [0, 0.48, 0], [0, 0, 0.25]);
+        addMesh(new THREE.SphereGeometry(0.2, 8, 6), 0x4dbf4d, [0.22, 0.58, 0], [0, 0, 0], [1.3, 0.45, 0.7]);
+    }
+    return g;
+  }
+
+  private spawnItem(kind: ItemKind, atPos?: THREE.Vector3): void {
+    const node = this.makeItemVisual(kind);
+    if (atPos) node.position.copy(atPos);
+    else node.position.set((Math.random() - 0.5) * 18, 8.5, 0);
+    const lbl = createLabelSprite(ITEM_NAMES[kind], '#ffeb73', 'rgba(26,20,51,0.92)', 2.8, 0.62, 58);
+    lbl.position.set(0, 1.3, 0);
+    node.add(lbl);
+    this.scene.add(node);
+
+    const health = kind === 'smash_ball' ? 18 : kind === 'crate' ? 22 : 1;
+    this.items.push({
+      node,
+      kind,
+      vel: new THREE.Vector3(0, -1.2, 0),
+      health,
+      landed: false,
+      bob: Math.random() * Math.PI * 2,
+      thrown: false,
+      owner: null,
+      life: 22,
+    });
+    this.showBanner(ITEM_NAMES[kind], 1.0);
+    this.playSfx('item_spawn');
+  }
+
+  private pickupItem(it: ItemEntity, f: Fighter): void {
+    const idx = this.items.indexOf(it);
+    if (idx !== -1) this.items.splice(idx, 1);
+    this.scene.remove(it.node);
+
+    switch (it.kind) {
+      case 'apple':
+        f.percent = Math.max(0, f.percent - 18);
+        this.showBanner(`${f.displayName} come la manzana: -18%`, 1.1);
+        break;
+      case 'heart':
+        f.percent = Math.max(0, f.percent - 50);
+        this.showBanner(`${f.displayName}: ¡corazón! -50%`, 1.2);
+        break;
+      case 'star':
+        f.starTimer = 6.0;
+        f.invuln = Math.max(f.invuln, 6.0);
+        this.showBanner(`¡${f.displayName} es invencible!`, 1.2);
+        break;
+      case 'bat':
+      case 'bomb':
+        f.heldItem = it.kind;
+        f.heldUses = it.kind === 'bat' ? 3 : 1;
+        this.showBanner(
+          `${f.displayName} coge ${it.kind === 'bat' ? 'la porra de pan' : 'la bomba'} · GOLPE para usar`,
+          1.2,
+        );
+        break;
+    }
+    this.spawnHitSpark(f.position.clone().add(new THREE.Vector3(0, 1.3, 0)), 0x80ff8c);
+    this.playSfx('item_pickup');
+    this.emitSnapshot();
+  }
+
+  private useHeldItem(f: Fighter, opponent: Fighter): void {
+    if (f.heldItem === 'bat') {
+      f.triggerBatSwing();
+      this.playSfx('swing');
+      const toO = opponent.position.clone().sub(f.position);
+      if (Math.abs(toO.x) < 3.1 && Math.abs(toO.y) < 2.2 && Math.sign(toO.x) === Math.sign(f.facingDir.x)) {
+        opponent.takeHit(18, new THREE.Vector3(Math.sign(f.facingDir.x), 0, 0), 1.95, f);
+      }
+      this.onAttackSwing(f, 18, 3.0);
+      f.heldUses -= 1;
+      if (f.heldUses <= 0) {
+        f.heldItem = '';
+        this.showBanner('¡La porra se rompe!', 0.8);
+      }
+    } else if (f.heldItem === 'bomb') {
+      f.heldItem = '';
+      f.triggerThrowAnim();
+      const node = this.makeItemVisual('bomb');
+      node.position.copy(f.position).add(new THREE.Vector3(f.facingDir.x * 1.1, 1.7, 0));
+      this.scene.add(node);
+      this.items.push({
+        node,
+        kind: 'bomb',
+        vel: new THREE.Vector3(f.facingDir.x * 11, 6.5, 0),
+        health: 1,
+        landed: false,
+        bob: 0,
+        thrown: true,
+        owner: f,
+        life: 4.0,
+      });
+      this.playSfx('throw');
+    }
+  }
+
+  private explodeBomb(it: ItemEntity): void {
+    const pos = it.node.position.clone();
+    const idx = this.items.indexOf(it);
+    if (idx !== -1) this.items.splice(idx, 1);
+    this.scene.remove(it.node);
+
+    this.spawnKoBurst(pos, 0xff8c26);
+    this.burst(pos, 0xffcc4d, 26, 8.0, 1.4);
+    this.shake = Math.max(this.shake, 0.45);
+    this.playSfx('explosion');
+    this.showBanner('¡BOOM!', 0.8);
+    for (const f of this.fighters) {
+      const d = f.position.clone().add(new THREE.Vector3(0, 1, 0)).sub(pos);
+      if (d.length() < 3.4 && f.respawnTimer <= 0) {
+        const dir3 = new THREE.Vector3(Math.abs(d.x) > 0.2 ? Math.sign(d.x) : 1, 0, 0);
+        f.invuln = 0;
+        f.takeHit(16, dir3, 1.55, it.owner);
+      }
+    }
+  }
+
+  private breakCrate(it: ItemEntity): void {
+    const pos = it.node.position.clone();
+    const idx = this.items.indexOf(it);
+    if (idx !== -1) this.items.splice(idx, 1);
+    this.scene.remove(it.node);
+    this.burst(pos, 0xb8854d, 20, 6.0, 1.1);
+    this.playSfx('crate');
+    const drops: ItemKind[] = ['bat', 'star', 'bomb', 'bat', 'star', 'apple', 'bomb', 'heart'];
+    const drop = drops[Math.floor(Math.random() * drops.length)];
+    this.spawnItem(drop, pos.add(new THREE.Vector3(0, 0.8, 0)));
+  }
+
+  private updateItems(delta: number): void {
+    if (this.state === 'fight') {
+      this.itemTimer -= delta;
+      if (this.itemTimer <= 0 && this.items.length < 2) {
+        this.spawnItem(this.itemKindNext);
+        this.itemIndex = (this.itemIndex + 1) % ITEM_ROTATION.length;
+        this.itemKindNext = ITEM_ROTATION[this.itemIndex];
+        this.itemTimer = 10 + Math.random() * 5;
+      }
+    }
+    for (let i = this.items.length - 1; i >= 0; i--) {
+      const it = this.items[i];
+      const node = it.node;
+      it.bob += delta * 2.4;
+      it.life -= delta;
+      if (it.life <= 0 && !it.thrown) {
+        this.scene.remove(node);
+        this.items.splice(i, 1);
+        continue;
+      }
+      if (it.kind === 'smash_ball') {
+        if (node.position.y > 2.8) node.position.y -= delta * 1.6;
+        node.position.y += Math.sin(it.bob) * delta * 0.55;
+        node.position.x = clamp(node.position.x + Math.sin(it.bob * 0.37) * delta * 0.9, -11, 11);
+        node.rotation.y += delta * 1.8;
+        if (Math.random() < 0.2) this.spawnChargeSpark(node.position, 0x80d9ff, 0.5);
+        continue;
+      }
+      if (it.thrown) {
+        it.vel.y -= 24 * delta;
+        node.position.addScaledVector(it.vel, delta);
+        node.rotation.z -= delta * 7;
+        const ground = this.groundHeightAt(node.position);
+        let hitFighter = false;
+        for (const f of this.fighters) {
+          if (f !== it.owner && node.position.distanceTo(f.position.clone().add(new THREE.Vector3(0, 1.1, 0))) < 1.25) {
+            hitFighter = true;
+          }
+        }
+        if (hitFighter || (ground > -50 && node.position.y <= ground + 0.55) || node.position.y < -4 || it.life <= 0) {
+          this.explodeBomb(it);
+        }
+        continue;
+      }
+      if (!it.landed) {
+        it.vel.y -= 18 * delta;
+        node.position.addScaledVector(it.vel, delta);
+        const ground2 = this.groundHeightAt(node.position);
+        if (ground2 > -50 && node.position.y <= ground2 + 0.6) {
+          node.position.y = ground2 + 0.6;
+          it.landed = true;
+          this.spawnDust(node.position, 0.7);
+        }
+      } else {
+        node.rotation.y += delta * 1.6;
+        node.position.y += Math.sin(it.bob) * delta * 0.12;
+      }
+      if (it.kind === 'crate') continue;
+      for (const f of this.fighters) {
+        const canTake = it.kind === 'apple' || it.kind === 'heart' || it.kind === 'star' || f.heldItem === '';
+        if (canTake && f.respawnTimer <= 0 && node.position.distanceTo(f.position.clone().add(new THREE.Vector3(0, 1.1, 0))) < 1.35) {
+          this.pickupItem(it, f);
+          break;
+        }
+      }
+    }
+  }
+
+  private updateHeldVisuals(): void {
+    for (const f of this.fighters) {
+      const existing = this.heldVisuals.get(f);
+      if (f.heldItem === '') {
+        if (existing) {
+          this.scene.remove(existing.node);
+          this.heldVisuals.delete(f);
+        }
+        continue;
+      }
+      let entry = existing;
+      if (!entry || entry.kind !== f.heldItem) {
+        if (entry) this.scene.remove(entry.node);
+        const node = this.makeItemVisual(f.heldItem);
+        node.scale.setScalar(0.85);
+        this.scene.add(node);
+        entry = { kind: f.heldItem, node };
+        this.heldVisuals.set(f, entry);
+      }
+      entry.node.position.set(f.position.x + f.facingDir.x * 1.25, f.position.y + 1.65, 0.35);
+      entry.node.rotation.z = -f.facingDir.x * 0.5;
+    }
+  }
+
+  private updateRespawnPlatforms(): void {
+    for (const f of this.fighters) {
+      let plat = this.respawnPlatforms.get(f);
+      if (f.respawnPlatformTimer <= 0) {
+        if (plat) plat.visible = false;
+        continue;
+      }
+      if (!plat) {
+        plat = new THREE.Group();
+        const top = new THREE.Mesh(
+          new THREE.CylinderGeometry(1.7, 1.45, 0.22, 16),
+          new THREE.MeshStandardMaterial({ color: 0xbfd9ff }),
+        );
+        const bot = new THREE.Mesh(
+          new THREE.CylinderGeometry(1.15, 0.25, 0.8, 12),
+          new THREE.MeshStandardMaterial({ color: 0x7399f2 }),
+        );
+        bot.position.y = -0.5;
+        plat.add(top, bot);
+        this.scene.add(plat);
+        this.respawnPlatforms.set(f, plat);
+      }
+      plat.visible = true;
+      plat.position.set(f.position.x, f.position.y - 0.14, 0);
+    }
+  }
+
+  private updateStageHazards(delta: number): void {
+    if (!this.stage) return;
+    this.stageTime += delta;
+    switch (this.currentStage) {
+      case 'banana': {
+        for (const f of this.fighters) {
+          const cd = Math.max(0, (this.cannonCd.get(f) ?? 0) - delta);
+          this.cannonCd.set(f, cd);
+          if (f.respawnTimer > 0 || f.dead || cd > 0) continue;
+          for (const side of [-1, 1]) {
+            const cannon = new THREE.Vector3(side * 15.6, -3.4, 0);
+            if (f.position.distanceTo(cannon) < 3.1 && f.position.y < -0.8) {
+              this.cannonCd.set(f, 2.5);
+              f.position.copy(cannon).add(new THREE.Vector3(0, 0.8, 0));
+              f.velocity.set(-side * 10.5, 17.5, 0);
+              f.invuln = Math.max(f.invuln, 0.9);
+              f.jumpsLeft = 2;
+              f.recoveryUsed = false;
+              f.hitstun = 0;
+              this.spawnKoBurst(cannon, 0xffcc4d);
+              this.showBanner('¡BARRIL CAÑÓN!', 0.9);
+              this.playSfx('cannon');
+              break;
+            }
+          }
+        }
+        break;
+      }
+      case 'papita': {
+        const ghost = this.stage.ghostNode;
+        if (ghost) {
+          ghost.position.x += this.ghostDir * delta * 3.4;
+          ghost.position.y = 2.3 + Math.sin(this.stageTime * 2.2) * 0.45;
+          if (Math.abs(ghost.position.x) > 15) {
+            this.ghostDir = -this.ghostDir;
+            ghost.position.x = clamp(ghost.position.x, -15, 15);
+          }
+          for (const f of this.fighters) {
+            const cd = Math.max(0, (this.ghostCd.get(f) ?? 0) - delta);
+            this.ghostCd.set(f, cd);
+            if (cd <= 0 && f.respawnTimer <= 0 && f.position.distanceTo(ghost.position) < 1.7) {
+              this.ghostCd.set(f, 1.4);
+              f.velocity.x += this.ghostDir * 6.5;
+              f.velocity.y = Math.max(f.velocity.y, 3.5);
+              this.spawnHitSpark(f.position.clone().add(new THREE.Vector3(0, 1.2, 0)), 0xcce6ff);
+              this.showBanner('¡El fantasma empuja!', 0.8);
+              this.playSfx('ghost');
+            }
+          }
+        }
+        break;
+      }
+      case 'faba': {
+        for (const f of this.fighters) {
+          if (f.respawnTimer <= 0 && Math.abs(f.position.x) < 2.7 && f.position.y > -1.2 && f.position.y < 3.4 && !f.shielding) {
+            f.velocity.y = Math.min(f.velocity.y + 46 * delta, 9.5);
+            if (Math.random() < 0.35) {
+              this.spawnChargeSpark(f.position.clone().add(new THREE.Vector3((Math.random() - 0.5) * 1.2, 0.2, 0)), 0xffffff, 0.6);
+            }
+          }
+        }
+        break;
+      }
+      case 'mexican': {
+        if (this.stage.sombreroNode && this.stage.dynamicPlatform) {
+          const y = 5.0 + Math.sin(this.stageTime * 0.85) * 1.05;
+          this.stage.sombreroNode.position.y = y;
+          this.stage.dynamicPlatform.top = y + 0.15;
+        }
+        this.windTimer -= delta;
+        if (this.windTimer <= 0) {
+          this.windTimer = 11 + Math.random() * 5;
+          this.windActive = 3.0;
+          this.windDir = Math.random() < 0.5 ? 1 : -1;
+          this.showBanner('¡Viento de arena!', 1.0);
+          this.playSfx('wind');
+        }
+        if (this.windActive > 0) {
+          this.windActive -= delta;
+          for (const f of this.fighters) {
+            if (f.respawnTimer <= 0 && !f.shielding) f.velocity.x += this.windDir * 7.5 * delta;
+          }
+          if (Math.random() < 0.6) {
+            this.spawnDust(new THREE.Vector3(-this.windDir * 12, 0.3 + Math.random() * 2.2, 0), 1.2);
+          }
+        }
+        break;
+      }
+      case 'sidra': {
+        this.barrelTimer -= delta;
+        if (this.barrelTimer <= 0 && this.rollingBarrels.length < 1) {
+          this.barrelTimer = 8 + Math.random() * 4;
+          const dirR = Math.random() < 0.5 ? 1 : -1;
+          const node = new THREE.Group();
+          node.position.set(-dirR * 13.5, 0.62, 0);
+          const cyl = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.62, 0.62, 1.05, 14),
+            new THREE.MeshStandardMaterial({ color: 0x94663b }),
+          );
+          cyl.rotation.x = Math.PI / 2;
+          node.add(cyl);
+          const bandMat = new THREE.MeshStandardMaterial({ color: 0x4d4d57 });
+          for (const dz of [-0.38, 0.38]) {
+            const band = new THREE.Mesh(new THREE.TorusGeometry(0.64, 0.05, 6, 16), bandMat);
+            band.position.z = dz;
+            node.add(band);
+          }
+          this.scene.add(node);
+          this.rollingBarrels.push({ node, dir: dirR, hit: new Set() });
+          this.showBanner('¡Barril rodante!', 0.9);
+        }
+        for (let i = this.rollingBarrels.length - 1; i >= 0; i--) {
+          const rb = this.rollingBarrels[i];
+          rb.node.position.x += rb.dir * delta * 5.2;
+          rb.node.rotation.z -= rb.dir * delta * 8;
+          const ax = Math.abs(rb.node.position.x);
+          rb.node.position.y = ax < 3.4 ? -0.28 : 0.62;
+          for (const f of this.fighters) {
+            if (!rb.hit.has(f) && f.respawnTimer <= 0 && f.position.distanceTo(rb.node.position) < 1.45) {
+              rb.hit.add(f);
+              f.takeHit(6, new THREE.Vector3(rb.dir, 0, 0), 0.85, null);
+              this.playSfx('barrel');
+            }
+          }
+          if (ax > 15.5) {
+            this.scene.remove(rb.node);
+            this.rollingBarrels.splice(i, 1);
+          }
+        }
+        break;
+      }
+    }
+  }
+
+  private groundHeightAt(pos: THREE.Vector3): number {
+    let best = -50;
+    for (const p of this.platforms) {
+      if (Math.hypot(pos.x - p.centerX, pos.z - p.centerZ) <= p.radius && p.top <= pos.y + 0.5) {
+        best = Math.max(best, p.top);
+      }
+    }
+    return best;
+  }
+
+  // ----------------------------------------------------------- GameHost --
+
+  public spawnProjectile(owner: FighterLike, target: FighterLike | null): void {
+    let kind: ProjectileKind = 'faba';
+    if (owner.charId === 'banana') kind = 'boomerang';
+    else if (owner.charId === 'mexican') kind = 'jalapeno';
+    else if (owner.charId === 'sidra') kind = 'cider';
+    const proj = new Projectile(kind, owner, target, this);
+    this.scene.add(proj.group);
+    this.projectiles.push(proj);
+  }
+
+  public onHit(attacker: FighterLike | null, defender: FighterLike, damage: number, knockScale: number): void {
+    this.playSfx('punch');
+    const hs = clamp(0.035 + damage * 0.004 + defender.percent * 0.00035 + (knockScale - 1) * 0.05, 0.04, 0.14);
+    if (attacker && damage <= 9 && defender.percent < 55) {
+      attacker.attackCooldown = Math.min(attacker.attackCooldown, 0.16);
+    }
+    defender.hitstop = Math.max(defender.hitstop, hs);
+    if (attacker) attacker.hitstop = Math.max(attacker.hitstop, hs);
+    if (knockScale >= 1.08 || defender.percent >= 90) {
+      this.shake = Math.max(this.shake, 0.28 + clamp(defender.percent / 400, 0, 0.3));
+      this.zoomPulse = Math.max(this.zoomPulse, 0.045);
+    }
+  }
+
+  public onBlock(attacker: FighterLike | null, defender: FighterLike, damage: number): void {
+    this.playSfx('shield');
+    const hs = clamp(0.025 + damage * 0.002, 0.03, 0.07);
+    defender.hitstop = Math.max(defender.hitstop, hs);
+    if (attacker) attacker.hitstop = Math.max(attacker.hitstop, hs);
+  }
+
+  public onAttackSwing(attacker: FighterLike, damage: number, reach: number): void {
+    const dmg = Math.max(damage, 6);
+    for (let i = this.items.length - 1; i >= 0; i--) {
+      const it = this.items[i];
+      if (it.kind !== 'smash_ball' && it.kind !== 'crate') continue;
+      const toItem = it.node.position.clone().sub(attacker.position.clone().add(new THREE.Vector3(0, 1.1, 0)));
+      const flat = new THREE.Vector3(toItem.x, 0, toItem.z);
+      if (flat.length() < reach + 0.5 && Math.abs(toItem.y) < 2.2 && (flat.length() < 0.9 || flat.normalize().dot(attacker.facingDir) > 0.15)) {
+        if (it.kind === 'crate') {
+          it.health -= dmg;
+          this.spawnHitSpark(it.node.position, 0xd9a666);
+          if (it.health <= 0) this.breakCrate(it);
+        } else {
+          this.damageSmashBall(it, attacker, dmg);
+        }
+      }
+    }
+  }
+
+  public tryProjectileHitItem(projPos: THREE.Vector3, owner: FighterLike, damage: number): boolean {
+    for (let i = this.items.length - 1; i >= 0; i--) {
+      const it = this.items[i];
+      if ((it.kind === 'smash_ball' || it.kind === 'crate') && projPos.distanceTo(it.node.position) < 1.05) {
+        if (it.kind === 'crate') {
+          it.health -= damage;
+          if (it.health <= 0) this.breakCrate(it);
+        } else {
+          this.damageSmashBall(it, owner, damage);
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private damageSmashBall(it: ItemEntity, attacker: FighterLike, damage: number): void {
+    it.health -= damage;
+    this.spawnHitSpark(it.node.position, 0x8ce6ff);
+    this.shake = Math.max(this.shake, 0.16);
+    if (it.health <= 0) {
+      const pos = it.node.position.clone();
+      const idx = this.items.indexOf(it);
+      if (idx !== -1) this.items.splice(idx, 1);
+      this.scene.remove(it.node);
+      this.spawnKoBurst(pos, 0x80d9ff);
+      attacker.finalReady = true;
+      this.showBanner(`¡FINAL SMASH de ${attacker.displayName}! Pulsa ESPECIAL`, 1.6);
+      this.slowmoTimer = Math.max(this.slowmoTimer, 0.35);
+    }
+  }
+
+  public activateFinal(attacker: FighterLike, opponent: FighterLike | null): void {
+    if (!opponent) return;
+    this.playSfx('final');
+    this.showBanner('¡FINAL SMASH!', 1.3);
+    this.shake = Math.max(this.shake, 0.5);
+    this.zoomPulse = Math.max(this.zoomPulse, 0.06);
+    this.slowmoTimer = Math.max(this.slowmoTimer, 0.45);
+    this.spawnKoBurst(attacker.position.clone().add(new THREE.Vector3(0, 1.4, 0)), 0xffd940);
+    this.finalEffects.push({ kind: attacker.charId, owner: attacker, target: opponent, timer: 0, spawned: 0 });
+  }
+
+  private spawnHazard(
+    kind: string,
+    owner: FighterLike,
+    target: FighterLike,
+    pos: THREE.Vector3,
+    vel: THREE.Vector3,
+    damage: number,
+    knock: number,
+    radius: number,
+  ): void {
+    const node = new THREE.Group();
+    node.position.copy(pos);
+    const add = (geo: THREE.BufferGeometry, color: number, p: [number, number, number] = [0, 0, 0], scl: [number, number, number] = [1, 1, 1]) => {
+      const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color, roughness: 0.6 }));
+      m.position.set(p[0], p[1], p[2]);
+      m.scale.set(scl[0], scl[1], scl[2]);
+      node.add(m);
+    };
+    if (kind === 'potato') {
+      add(new THREE.SphereGeometry(0.42, 10, 8), 0xd4a659, [0, 0, 0], [1, 1.25, 0.85]);
+      add(new THREE.BoxGeometry(0.7, 0.16, 0.7), 0x0d0d0f, [0, 0.55, 0]);
+    } else if (kind === 'cluster') {
+      for (const off of [
+        [-0.4, 0, 0],
+        [0.4, 0, 0],
+        [0, 0.45, 0],
+        [-0.2, -0.4, 0.2],
+        [0.25, -0.35, -0.2],
+      ] as Array<[number, number, number]>) {
+        add(new THREE.SphereGeometry(0.42, 10, 8), 0xffd41f, off, [1, 1.3, 0.8]);
+      }
+    } else if (kind === 'taco') {
+      add(new THREE.SphereGeometry(0.42, 10, 8), 0xf5c76b, [0, 0, 0], [1.15, 0.85, 0.55]);
+      add(new THREE.SphereGeometry(0.2, 8, 6), 0x59c74d, [0, 0.3, 0], [1.4, 0.6, 0.8]);
+      add(new THREE.SphereGeometry(0.14, 8, 6), 0xe63829, [0.25, 0.32, 0.1]);
+    } else if (kind === 'cider_drop') {
+      add(new THREE.SphereGeometry(0.34, 10, 8), 0xfad973, [0, 0, 0], [0.85, 1.25, 0.85]);
+      add(new THREE.SphereGeometry(0.16, 8, 6), 0xffffff, [0.15, 0.35, 0.1]);
+    } else {
+      add(new THREE.SphereGeometry(0.55, 10, 8), 0xf0dea8, [0, 0, 0], [0.95, 1.25, 0.8]);
+      add(new THREE.SphereGeometry(0.3, 8, 6), 0xd9401f, [0.3, 0.5, 0.2]);
+    }
+    this.scene.add(node);
+    this.hazards.push({ node, kind, owner, target, vel, damage, knock, radius, life: 3, hitDone: false });
+  }
+
+  private updateFinals(delta: number): void {
+    for (let i = this.finalEffects.length - 1; i >= 0; i--) {
+      const fx = this.finalEffects[i];
+      fx.timer += delta;
+      if (fx.kind === 'papita') {
+        if (fx.timer > fx.spawned * 0.13 && fx.spawned < 14) {
+          fx.spawned += 1;
+          this.spawnHazard(
+            'potato',
+            fx.owner,
+            fx.target,
+            fx.target.position.clone().add(new THREE.Vector3((Math.random() - 0.5) * 3.6, 11, 0)),
+            new THREE.Vector3((Math.random() - 0.5) * 2, -13, 0),
+            7,
+            1.05,
+            1.4,
+          );
+        }
+        if (fx.timer > 2.4) this.finalEffects.splice(i, 1);
+      } else if (fx.kind === 'banana') {
+        if (fx.spawned === 0) {
+          fx.spawned = 1;
+          const dir = fx.target.position.clone().sub(fx.owner.position);
+          dir.y = 0;
+          if (dir.length() > 0.1) dir.normalize();
+          else dir.copy(fx.owner.facingDir);
+          this.spawnHazard(
+            'cluster',
+            fx.owner,
+            fx.target,
+            fx.owner.position.clone().add(new THREE.Vector3(0, 1.6, 0)),
+            dir.multiplyScalar(13).add(new THREE.Vector3(0, 3, 0)),
+            24,
+            1.7,
+            1.5,
+          );
+        }
+        if (fx.timer > 1.2) this.finalEffects.splice(i, 1);
+      } else if (fx.kind === 'mexican') {
+        if (fx.timer > fx.spawned * 0.11 && fx.spawned < 16) {
+          fx.spawned += 1;
+          this.spawnHazard(
+            'taco',
+            fx.owner,
+            fx.target,
+            fx.target.position.clone().add(new THREE.Vector3((Math.random() - 0.5) * 4.4, 11, 0)),
+            new THREE.Vector3((Math.random() - 0.5) * 2.4, -12, 0),
+            6.5,
+            0.95,
+            1.35,
+          );
+        }
+        if (fx.timer > 2.6) this.finalEffects.splice(i, 1);
+      } else if (fx.kind === 'sidra') {
+        if (fx.spawned === 0 && fx.timer > 0.4) {
+          fx.spawned = 1;
+          const pos4 = fx.target.position.clone();
+          this.spawnKoBurst(pos4.clone().add(new THREE.Vector3(0, 0.6, 0)), 0xfad973);
+          this.shake = Math.max(this.shake, 0.6);
+          for (let k = 0; k < 9; k++) {
+            const a = Math.random() * Math.PI * 2;
+            this.spawnHazard(
+              'cider_drop',
+              fx.owner,
+              fx.target,
+              pos4.clone().add(new THREE.Vector3(Math.cos(a) * 0.6, 0.4, 0)),
+              new THREE.Vector3(Math.cos(a) * (0.8 + Math.random() * 2.2), 11 + Math.random() * 5, 0),
+              8,
+              1.15,
+              1.25,
+            );
+          }
+          if (Math.abs(fx.target.position.x - pos4.x) < 3.2) {
+            const dir = new THREE.Vector3(Math.sign(fx.target.position.x - fx.owner.position.x) || 1, 0, 0);
+            fx.target.takeHit(15, dir, 1.5, fx.owner);
+          }
+        }
+        if (fx.timer > 1.8) this.finalEffects.splice(i, 1);
+      } else {
+        if (fx.spawned === 0 && fx.timer > 0.45) {
+          fx.spawned = 1;
+          const pos2 = fx.target.position.clone();
+          this.spawnKoBurst(pos2.clone().add(new THREE.Vector3(0, 0.6, 0)), 0xe67326);
+          this.shake = Math.max(this.shake, 0.65);
+          for (let k = 0; k < 7; k++) {
+            const a = Math.random() * Math.PI * 2;
+            this.spawnHazard(
+              'fabada',
+              fx.owner,
+              fx.target,
+              pos2.clone().add(new THREE.Vector3(Math.cos(a) * 0.7, 0.4, 0)),
+              new THREE.Vector3(Math.cos(a) * (1 + Math.random() * 2.5), 10 + Math.random() * 5, 0),
+              9,
+              1.25,
+              1.2,
+            );
+          }
+          if (Math.abs(fx.target.position.x - pos2.x) < 3.4) {
+            const dir = new THREE.Vector3(Math.sign(fx.target.position.x - pos2.x) || 1, 0, 0);
+            fx.target.takeHit(16, dir, 1.55, fx.owner);
+          }
+        }
+        if (fx.timer > 1.6) this.finalEffects.splice(i, 1);
+      }
+    }
+
+    for (let i = this.hazards.length - 1; i >= 0; i--) {
+      const hz = this.hazards[i];
+      hz.life -= delta;
+      if (hz.kind === 'cluster') {
+        const toT = hz.target.position.clone().add(new THREE.Vector3(0, 1, 0)).sub(hz.node.position);
+        if (toT.length() > 0.1) hz.vel.lerp(toT.normalize().multiplyScalar(15), Math.min(1, delta * 3.2));
+      } else {
+        hz.vel.y -= 26 * delta;
+      }
+      hz.node.position.addScaledVector(hz.vel, delta);
+      hz.node.rotation.z += delta * 7;
+      let remove = hz.life <= 0;
+      if (!hz.hitDone && hz.node.position.distanceTo(hz.target.position.clone().add(new THREE.Vector3(0, 1, 0))) < hz.radius) {
+        hz.hitDone = true;
+        const dir = new THREE.Vector3(Math.abs(hz.vel.x) > 0.2 ? Math.sign(hz.vel.x) : 1, 0, 0);
+        hz.target.takeHit(hz.damage, dir, hz.knock, hz.owner);
+        this.spawnHitSpark(hz.node.position, 0xffd94d);
+        if (hz.kind === 'cluster') {
+          this.spawnKoBurst(hz.node.position, 0xffcc33);
+          this.shake = Math.max(this.shake, 0.6);
+        }
+        remove = true;
+      }
+      if (hz.node.position.y < -7) remove = true;
+      if (remove) {
+        this.scene.remove(hz.node);
+        this.hazards.splice(i, 1);
+      }
+    }
+  }
+
+  public showBannerText(text: string, seconds = 1.2): void {
+    this.showBanner(text, seconds);
+  }
+
+  private showBanner(text: string, seconds = 1.4): void {
+    this.banner = text;
+    this.bannerTimer = seconds;
+    this.emitSnapshot();
+  }
+
+  public playSfx(name: string): void {
+    this.sound.playSfx(name);
+  }
+
+  public spawnTrail(pos: THREE.Vector3, color: number, size = 0.5): void {
+    const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.4, depthWrite: false });
+    const mesh = new THREE.Mesh(this.trailGeo, mat);
+    mesh.position.copy(pos);
+    mesh.scale.setScalar(size);
+    this.scene.add(mesh);
+    this.trails.push({ node: mesh, life: 0.32, maxLife: 0.32, size });
+    if (this.trails.length > 36) {
+      const old = this.trails.shift()!;
+      this.scene.remove(old.node);
+      (old.node.material as THREE.Material).dispose();
+    }
+  }
+
+  private burst(pos: THREE.Vector3, color: number, amount: number, speed: number, size: number, gravity = -9): void {
+    const count = Math.max(2, Math.floor(amount / 2));
+    for (let i = 0; i < count; i++) {
+      if (this.particles.length > 140) break;
+      const mat = new THREE.MeshBasicMaterial({ color });
+      const mesh = new THREE.Mesh(this.particleGeo, mat);
+      mesh.position.copy(pos);
+      const theta = Math.random() * Math.PI * 2;
+      const phi = Math.random() * Math.PI;
+      const spd = speed * (0.45 + Math.random() * 0.55);
+      const vel = new THREE.Vector3(
+        Math.sin(phi) * Math.cos(theta) * spd,
+        Math.cos(phi) * spd,
+        Math.sin(phi) * Math.sin(theta) * spd * 0.5,
+      );
+      const baseScale = size * (0.55 + Math.random() * 0.45);
+      mesh.scale.setScalar(baseScale);
+      this.scene.add(mesh);
+      this.particles.push({ mesh, vel, life: 0.45, maxLife: 0.45, gravity, baseScale });
+    }
+  }
+
+  public spawnHitSpark(pos: THREE.Vector3, color: number): void {
+    this.burst(pos, color, 20, 7.5, 1.3);
+    this.burst(pos, 0xffffff, 10, 5.0, 0.9);
+    const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.45, depthWrite: false });
+    const mesh = new THREE.Mesh(this.sparkGeo, mat);
+    mesh.position.copy(pos);
+    this.scene.add(mesh);
+    this.sparks.push({ node: mesh, life: 0.28 });
+  }
+
+  public spawnBlockSpark(pos: THREE.Vector3): void {
+    this.burst(pos, 0xa6e0ff, 14, 5.5, 1.0);
+    this.burst(pos, 0xffffff, 6, 3.5, 0.8);
+  }
+
+  public spawnChargeSpark(pos: THREE.Vector3, color: number, amount: number): void {
+    this.burst(pos, color, Math.floor(4 + amount * 6), 3.2, 0.7, 2.0);
+  }
+
+  public spawnDust(pos: THREE.Vector3, strength = 1.0): void {
+    this.burst(pos.clone().add(new THREE.Vector3(0, 0.12, 0)), 0xf2ebd1, Math.floor(8 * strength), 2.6 * strength, 1.1, 1.5);
+  }
+
+  public spawnSweat(pos: THREE.Vector3): void {
+    this.burst(pos, 0xbfe6ff, 4, 1.8, 0.65, -6);
+  }
+
+  private spawnKoBurst(pos: THREE.Vector3, color: number): void {
+    this.burst(pos, color, 44, 13.0, 1.9, -4);
+    this.burst(pos, 0xffe666, 26, 10.0, 1.4, -4);
+  }
+
+  private updateCamera(delta: number): void {
+    if (!this.player || !this.cpu) return;
+    const mid = this.player.position.clone().add(this.cpu.position).multiplyScalar(0.5);
+    const separation = Math.abs(this.player.position.x - this.cpu.position.x);
+    const focus = new THREE.Vector3(clamp(mid.x * 0.72, -7.5, 7.5), clamp(1.6 + mid.y * 0.35, 1.5, 5.2), 0);
+    this.shake = Math.max(0, this.shake - delta * 1.8);
+    this.zoomPulse = Math.max(0, this.zoomPulse - delta * 0.22);
+    const dist = clamp(16.2 + separation * 0.78, 16.8, 27.5) * this.camZoom * (1 - this.zoomPulse);
+    const target = focus.clone().add(new THREE.Vector3(this.camYaw * 5.0, 2.2 + this.camPitch * 7.0, dist));
+    this.camera.position.lerp(target, Math.min(1, delta * 5.0));
+    if (this.shake > 0) {
+      const amp = this.shake * this.shake * 0.55;
+      this.camera.position.x += (Math.random() * 2 - 1) * amp;
+      this.camera.position.y += (Math.random() * 2 - 1) * amp;
+      this.camera.position.z += (Math.random() * 2 - 1) * amp;
+    }
+    this.camera.lookAt(focus);
+  }
+
+  private emitSnapshot(): void {
+    this.onSnapshot({
+      state: this.state,
+      gameMode: this.gameMode,
+      levelLabel: this.levelLabel,
+      banner: this.banner,
+      muted: this.sound.muted,
+      versusVisible: this.state === 'fight' && this.versusTimer > 0,
+      versusTitle: this.versusTitle,
+      versusSub: this.versusSub,
+      overVisible: this.overVisible,
+      overTitle: this.overTitle,
+      overSubtitle: this.overSubtitle,
+      overPrimaryText: this.overPrimaryText,
+      overSecondaryText: this.overSecondaryText,
+      overAction: this.overAction,
+      player: this.player
+        ? {
+            charId: this.player.charId,
+            name: this.player.displayName,
+            accentHex: hexCss(this.player.accent),
+            percent: Math.floor(this.player.percent),
+            lives: Math.max(0, this.player.lives),
+            finalReady: this.player.finalReady,
+            isBoss: this.player.isBoss,
+          }
+        : null,
+      cpu: this.cpu
+        ? {
+            charId: this.cpu.charId,
+            name: this.cpu.displayName,
+            accentHex: hexCss(this.cpu.accent),
+            percent: Math.floor(this.cpu.percent),
+            lives: Math.max(0, this.cpu.lives),
+            finalReady: this.cpu.finalReady,
+            isBoss: this.cpu.isBoss,
+          }
+        : null,
+    });
+  }
+}
