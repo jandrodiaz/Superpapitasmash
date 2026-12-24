@@ -85,6 +85,32 @@ var _test_cpu_shield := false
 var items: Array = [] # bola Smash / manzana {node,kind,vel,health,landed}
 var _item_timer := 6.0
 var _item_kind_next := "smash_ball"
+const ITEM_ROTATION := ["smash_ball", "bat", "crate", "star", "bomb", "heart", "apple"]
+var _item_index := 0
+var _held_visuals := {} # fighter -> Node3D del objeto en la mano
+var _respawn_platforms := {} # fighter -> plataforma flotante
+# --- Smash 64: versus/cuenta atrás, peligros de escenario y jefe ---
+var _versus_timer := 0.0
+var _countdown_timer := 0.0
+var _countdown_last := 4
+var _versus_layer: CanvasLayer
+var _versus_title: Label
+var _versus_sub: Label
+var _boss_level := false
+var _stage_time := 0.0
+var _ghost_node: Node3D
+var _ghost_dir := 1.0
+var _ghost_cd := {}
+var _cannon_cd := {}
+var _sombrero_node: Node3D
+var _dynamic_platform: Dictionary = {}
+var _wind_timer := 9.0
+var _wind_active := 0.0
+var _wind_dir := 1.0
+var _barrel_timer := 5.0
+var rolling_barrels: Array = []
+var _smash64_test := false
+var _smash64_shot := false
 var final_effects: Array = []
 var hazards: Array = []
 
@@ -131,6 +157,7 @@ var hit_count := 0
 
 
 func _ready() -> void:
+	_build_audio()
 	_build_environment()
 	_build_stage("banana")
 	_stage_no_shadows(_stage_root)
@@ -180,6 +207,14 @@ func _ready() -> void:
 		start_match("mexican", "sidra")
 	if "--smash-selector-shot" in OS.get_cmdline_user_args():
 		_selector_shot = true
+	if "--smash64-test" in OS.get_cmdline_user_args():
+		_test_mode = true
+		_smash64_test = true
+		start_match("papita", "banana")
+	if "--smash64-shot" in OS.get_cmdline_user_args():
+		_screenshot_mode = true
+		_smash64_shot = true
+		start_match("sidra", "papita")
 
 
 # ------------------------------------------------------------ construcción --
@@ -271,6 +306,155 @@ func _tex_mat(tex: Texture2D, uv_scale := 3.0, rough := 0.85) -> StandardMateria
 	return m
 
 
+# ------------------------------------------------------------- sonido --
+# Todo sintetizado por código con osciladores y ruido: sin archivos,
+# sin música ni efectos de ninguna ROM. Melodía original sencilla.
+var _sfx_players: Array = []
+var _sfx_index := 0
+var _sfx_streams := {}
+var _music_player: AudioStreamPlayer
+var _audio_unlocked := false
+var _muted := false
+var _mute_btn: Button
+const SAMPLE_RATE := 22050
+
+func _make_wav(samples: PackedByteArray) -> AudioStreamWAV:
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_8_BITS
+	wav.mix_rate = SAMPLE_RATE
+	wav.stereo = false
+	wav.data = samples
+	return wav
+
+
+func _tone(freq_a: float, freq_b: float, dur: float, vol := 0.5,
+		wave := "square", noise_mix := 0.0) -> AudioStreamWAV:
+	var n := int(dur * SAMPLE_RATE)
+	var data := PackedByteArray()
+	data.resize(n)
+	var phase := 0.0
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 42
+	for i in n:
+		var t := float(i) / SAMPLE_RATE
+		var f := lerpf(freq_a, freq_b, float(i) / maxf(1.0, float(n)))
+		phase += TAU * f / SAMPLE_RATE
+		var v := 0.0
+		match wave:
+			"square":
+				v = 0.65 if sin(phase) >= 0.0 else -0.65
+			"tri":
+				v = asin(sin(phase)) * 0.9
+			_:
+				v = sin(phase)
+		if noise_mix > 0.0:
+			v = lerpf(v, rng.randf_range(-1.0, 1.0), noise_mix)
+		var env := pow(1.0 - float(i) / float(n), 1.4)
+		data[i] = int(clampf(128.0 + v * env * vol * 110.0, 1.0, 254.0))
+	return _make_wav(data)
+
+
+func _melody_wav() -> AudioStreamWAV:
+	# Musiquita original en bucle: bajo + melodía pentatónica alegre.
+	var bpm := 132.0
+	var beat := 60.0 / bpm
+	var bars := 4
+	var total := int(beat * 4.0 * bars * SAMPLE_RATE)
+	var data := PackedByteArray()
+	data.resize(total)
+	# Notas (Hz) originales, una por corchea; 0 = silencio.
+	var lead := [523.0, 0.0, 587.0, 659.0, 784.0, 0.0, 659.0, 587.0,
+			523.0, 0.0, 440.0, 523.0, 587.0, 0.0, 0.0, 0.0,
+			659.0, 0.0, 784.0, 880.0, 784.0, 659.0, 587.0, 523.0,
+			587.0, 659.0, 523.0, 0.0, 392.0, 0.0, 0.0, 0.0]
+	var bass := [131.0, 196.0, 165.0, 196.0, 147.0, 220.0, 175.0, 220.0,
+			131.0, 196.0, 165.0, 196.0, 98.0, 147.0, 131.0, 0.0]
+	for i in total:
+		var t := float(i) / SAMPLE_RATE
+		var eighth := int(t / (beat * 0.5)) % lead.size()
+		var quarter := int(t / beat) % bass.size()
+		var v := 0.0
+		if lead[eighth] > 0.0:
+			var lt := fmod(t, beat * 0.5) / (beat * 0.5)
+			v += (0.5 if sin(TAU * lead[eighth] * t) >= 0.0 else -0.5) \
+					* pow(1.0 - lt, 0.7) * 0.34
+		if bass[quarter] > 0.0:
+			v += sin(TAU * bass[quarter] * t) * 0.4
+		# Platillo suave en cada tiempo.
+		var bt := fmod(t, beat) / beat
+		if bt < 0.06:
+			v += sin(TAU * 6200.0 * t) * (0.06 - bt) * 1.4
+		data[i] = int(clampf(128.0 + v * 92.0, 1.0, 254.0))
+	var wav := _make_wav(data)
+	wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	wav.loop_begin = 0
+	wav.loop_end = total
+	return wav
+
+
+func _build_audio() -> void:
+	_sfx_streams = {
+		"punch": _tone(220.0, 70.0, 0.13, 0.65, "sine", 0.45),
+		"swing": _tone(900.0, 300.0, 0.11, 0.22, "sine", 0.55),
+		"jump": _tone(320.0, 760.0, 0.16, 0.32, "square"),
+		"shield": _tone(1150.0, 900.0, 0.12, 0.3, "tri"),
+		"shield_break": _tone(1400.0, 180.0, 0.45, 0.55, "square", 0.35),
+		"ko": _tone(160.0, 38.0, 0.75, 0.85, "sine", 0.75),
+		"explosion": _tone(120.0, 32.0, 0.65, 0.9, "sine", 0.85),
+		"count": _tone(660.0, 660.0, 0.14, 0.4, "square"),
+		"go": _tone(990.0, 1320.0, 0.32, 0.45, "square"),
+		"item_spawn": _tone(880.0, 1560.0, 0.2, 0.3, "tri"),
+		"item_pickup": _tone(740.0, 1180.0, 0.16, 0.36, "tri"),
+		"throw": _tone(500.0, 980.0, 0.14, 0.28, "sine", 0.3),
+		"crate": _tone(180.0, 60.0, 0.22, 0.6, "sine", 0.7),
+		"final": _tone(392.0, 1568.0, 0.55, 0.5, "square"),
+		"cannon": _tone(90.0, 420.0, 0.4, 0.7, "sine", 0.6),
+		"ghost": _tone(880.0, 440.0, 0.4, 0.28, "sine"),
+		"wind": _tone(300.0, 520.0, 0.8, 0.2, "sine", 0.8),
+		"barrel": _tone(140.0, 80.0, 0.2, 0.55, "sine", 0.5),
+		"grab": _tone(420.0, 260.0, 0.12, 0.35, "tri", 0.25),
+	}
+	for i in 8:
+		var pl := AudioStreamPlayer.new()
+		pl.volume_db = -7.0
+		add_child(pl)
+		_sfx_players.append(pl)
+	_music_player = AudioStreamPlayer.new()
+	_music_player.stream = _melody_wav()
+	_music_player.volume_db = -17.0 # prudente, de fondo
+	add_child(_music_player)
+
+
+func play_sfx(name_sfx: String) -> void:
+	if _muted or not _audio_unlocked or not _sfx_streams.has(name_sfx):
+		return
+	var pl: AudioStreamPlayer = _sfx_players[_sfx_index]
+	_sfx_index = (_sfx_index + 1) % _sfx_players.size()
+	pl.stream = _sfx_streams[name_sfx]
+	pl.pitch_scale = randf_range(0.94, 1.07)
+	pl.play()
+
+
+func _unlock_audio() -> void:
+	# El navegador exige un primer toque/clic antes de sonar.
+	if _audio_unlocked:
+		return
+	_audio_unlocked = true
+	if not _muted and _music_player != null and not _music_player.playing:
+		_music_player.play()
+
+
+func _toggle_mute() -> void:
+	_muted = not _muted
+	_mute_btn.text = "Sonido: OFF" if _muted else "Sonido: ON"
+	if _muted:
+		_music_player.stop()
+	else:
+		_unlock_audio()
+		if not _music_player.playing:
+			_music_player.play()
+
+
 func _build_environment() -> void:
 	var we := WorldEnvironment.new()
 	var env := Environment.new()
@@ -330,15 +514,139 @@ func _build_stage(stage_id: String) -> void:
 		_stage_root.queue_free()
 	clouds.clear()
 	river_strips.clear()
+	_stage_time = 0.0
+	_ghost_node = null
+	_sombrero_node = null
+	_ghost_cd.clear()
+	_cannon_cd.clear()
+	_wind_timer = 9.0
+	_wind_active = 0.0
+	_barrel_timer = 5.0
+	for rb in rolling_barrels:
+		if is_instance_valid(rb.node):
+			rb.node.queue_free()
+	rolling_barrels.clear()
+	if not _dynamic_platform.is_empty():
+		platforms.erase(_dynamic_platform)
+		_dynamic_platform = {}
 	current_stage = stage_id
 	var stage := Node3D.new()
 	_stage_root = stage
 	add_child(stage)
 	if stage_id == "banana":
 		_build_stage_jungle(stage)
+		_build_cannon_barrels(stage)
 	else:
 		_build_stage_themed(stage, stage_id)
+		if stage_id == "papita":
+			_build_ghost(stage)
+		elif stage_id == "mexican":
+			_build_sombrero_platform(stage)
+	_build_background_layers(stage, stage_id)
 	_stage_no_shadows(stage)
+
+
+func _build_background_layers(stage: Node3D, stage_id: String) -> void:
+	# Paisaje amplio y colorido estilo N64: capas de siluetas baratas
+	# con profundidad (lejos más claro, cerca más oscuro), sin assets.
+	var palettes := {
+		"banana": [Color(0.55, 0.8, 0.62), Color(0.3, 0.65, 0.42), Color(0.14, 0.48, 0.28)],
+		"papita": [Color(0.42, 0.36, 0.62), Color(0.3, 0.24, 0.5), Color(0.18, 0.13, 0.36)],
+		"faba": [Color(0.98, 0.85, 0.62), Color(0.92, 0.7, 0.45), Color(0.8, 0.52, 0.3)],
+		"mexican": [Color(0.98, 0.72, 0.45), Color(0.92, 0.52, 0.3), Color(0.75, 0.36, 0.2)],
+		"sidra": [Color(0.62, 0.82, 0.66), Color(0.42, 0.68, 0.48), Color(0.24, 0.52, 0.34)],
+	}
+	var pal: Array = palettes.get(stage_id, palettes["banana"])
+	for layer in 3:
+		var z := -24.0 + float(layer) * 5.0
+		var base_y := -2.5 + float(layer) * 0.7
+		for i in 7:
+			var x := -30.0 + float(i) * 10.0 + float(layer) * 3.0
+			var h := 6.0 + float((i * 37 + layer * 13) % 5) * 1.5
+			var hill := MeshInstance3D.new()
+			var cm := CylinderMesh.new()
+			cm.top_radius = 0.2
+			cm.bottom_radius = 6.5 - float(layer) * 0.8
+			cm.height = h
+			cm.radial_segments = 7
+			hill.mesh = cm
+			hill.position = Vector3(x, base_y + h * 0.32, z)
+			hill.material_override = _mat(pal[layer])
+			stage.add_child(hill)
+	# Sol/luna grande y nubes planas de fondo.
+	var orb := _add_sphere(stage, 2.6, Vector3(-17.0, 12.5, -27.0),
+			Color(0.95, 0.92, 0.75) if stage_id == "papita" else Color(1.0, 0.86, 0.4))
+	var om := StandardMaterial3D.new()
+	om.albedo_color = orb.material_override.albedo_color if orb.material_override is StandardMaterial3D else Color(1, 0.86, 0.4)
+	om.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	orb.material_override = om
+
+
+func _build_cannon_barrels(stage: Node3D) -> void:
+	# Barriles cañón laterales estilo DK: si caes cerca te disparan
+	# de vuelta a la orilla (ver _update_stage_hazards).
+	for side in [-1.0, 1.0]:
+		var node := Node3D.new()
+		node.position = Vector3(side * 15.6, -3.4, 0)
+		node.rotation.z = side * 0.7
+		stage.add_child(node)
+		_add_cyl(node, 0.95, 0.95, 1.9, Vector3.ZERO, Color(0.62, 0.42, 0.24))
+		_add_cyl(node, 0.78, 0.78, 0.25, Vector3(0, 0.95, 0), Color(0.2, 0.14, 0.1))
+		for dy in [-0.55, 0.55]:
+			var band := MeshInstance3D.new()
+			var tm := TorusMesh.new()
+			tm.inner_radius = 0.92
+			tm.outer_radius = 1.04
+			tm.rings = 18
+			tm.ring_segments = 6
+			band.mesh = tm
+			band.position = Vector3(0, dy, 0)
+			band.material_override = _mat(Color(0.85, 0.2, 0.16))
+			node.add_child(band)
+		var lbl := Label3D.new()
+		lbl.text = "CAÑÓN"
+		lbl.font_size = 64
+		lbl.pixel_size = 0.008
+		lbl.position = Vector3(side * 15.6, -1.7, 0)
+		lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		lbl.modulate = Color(1.0, 0.9, 0.4)
+		lbl.outline_size = 12
+		stage.add_child(lbl)
+
+
+func _build_ghost(stage: Node3D) -> void:
+	# Fantasma de la mansión que cruza empujando suave (original).
+	_ghost_node = Node3D.new()
+	_ghost_node.position = Vector3(-14.0, 2.3, -0.6)
+	stage.add_child(_ghost_node)
+	var gm := StandardMaterial3D.new()
+	gm.albedo_color = Color(0.92, 0.96, 1.0, 0.82)
+	gm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	gm.emission_enabled = true
+	gm.emission = Color(0.6, 0.75, 1.0)
+	gm.emission_energy_multiplier = 0.7
+	var head := _add_sphere(_ghost_node, 0.85, Vector3.ZERO, Color(0.92, 0.96, 1.0),
+			Vector3(1, 1.12, 0.9))
+	head.material_override = gm
+	var tail := _add_cyl(_ghost_node, 0.8, 0.18, 1.2, Vector3(0, -1.15, 0),
+			Color(0.92, 0.96, 1.0))
+	tail.material_override = gm
+	for ex in [-0.3, 0.3]:
+		_add_sphere(_ghost_node, 0.13, Vector3(ex, 0.18, 0.72), Color(0.08, 0.1, 0.25))
+	_add_sphere(_ghost_node, 0.16, Vector3(0, -0.28, 0.74), Color(0.08, 0.1, 0.25),
+			Vector3(0.8, 1.2, 0.5))
+
+
+func _build_sombrero_platform(stage: Node3D) -> void:
+	# Plataforma sombrero que sube y baja sobre la taquería.
+	_sombrero_node = Node3D.new()
+	_sombrero_node.position = Vector3(0, 5.0, 0)
+	stage.add_child(_sombrero_node)
+	_add_cyl(_sombrero_node, 2.5, 2.7, 0.3, Vector3.ZERO, Color(0.94, 0.78, 0.42))
+	_add_cyl(_sombrero_node, 0.85, 1.3, 1.15, Vector3(0, 0.65, 0), Color(0.9, 0.7, 0.36))
+	_add_cyl(_sombrero_node, 1.36, 1.42, 0.32, Vector3(0, 0.28, 0), Color(0.85, 0.18, 0.16))
+	_dynamic_platform = {"center": Vector2(0, 0), "radius": 2.55, "top": 5.15}
+	platforms.append(_dynamic_platform)
 
 
 func _build_stage_jungle(stage: Node3D) -> void:
@@ -928,8 +1236,17 @@ func _create_fighters(p_player_char: String, p_cpu_char := "") -> void:
 		hz.node.queue_free()
 	hazards.clear()
 	final_effects.clear()
-	_item_timer = 6.0
-	_item_kind_next = "smash_ball"
+	_item_timer = 5.0
+	_item_index = 0
+	_item_kind_next = ITEM_ROTATION[0]
+	for k in _held_visuals.keys():
+		if is_instance_valid(_held_visuals[k]):
+			_held_visuals[k].queue_free()
+	_held_visuals.clear()
+	for k2 in _respawn_platforms.keys():
+		if is_instance_valid(_respawn_platforms[k2]):
+			_respawn_platforms[k2].queue_free()
+	_respawn_platforms.clear()
 
 	player_char = p_player_char
 	if p_cpu_char != "":
@@ -1012,6 +1329,13 @@ func _build_hud() -> void:
 	_banner.size = Vector2(900, 130)
 	_banner.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(_banner)
+	_mute_btn = _styled_button("Sonido: ON", 22)
+	_mute_btn.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	_mute_btn.position = Vector2(-172, 82)
+	_mute_btn.size = Vector2(154, 52)
+	_mute_btn.modulate = Color(1, 1, 1, 0.85)
+	_mute_btn.pressed.connect(_toggle_mute)
+	layer.add_child(_mute_btn)
 	var cam_btn := _styled_button("Vista", 26)
 	cam_btn.set_anchors_preset(Control.PRESET_TOP_RIGHT)
 	cam_btn.position = Vector2(-172, 18)
@@ -1026,7 +1350,7 @@ func _build_hud() -> void:
 	layer.add_child(_level_label)
 	var hint := _label("Arrastra: cámara · C: vista", 20, Color(1, 1, 1, 0.85))
 	hint.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	hint.position = Vector2(-332, 82)
+	hint.position = Vector2(-332, 140)
 	hint.size = Vector2(314, 30)
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1196,6 +1520,52 @@ func _build_menus() -> void:
 	_over_layer.add_child(_over_secondary)
 
 
+func _build_versus() -> void:
+	_versus_layer = CanvasLayer.new()
+	_versus_layer.layer = 5
+	_versus_layer.visible = false
+	add_child(_versus_layer)
+	var panel := Panel.new()
+	var st := StyleBoxFlat.new()
+	st.bg_color = Color(0.03, 0.05, 0.16, 0.88)
+	panel.add_theme_stylebox_override("panel", st)
+	panel.set_anchors_preset(Control.PRESET_FULL_RECT)
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_versus_layer.add_child(panel)
+	_versus_title = _label("", 64, Color(1.0, 0.88, 0.25))
+	_versus_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_versus_title.set_anchors_preset(Control.PRESET_CENTER)
+	_versus_title.position = Vector2(-560, -190)
+	_versus_title.size = Vector2(1120, 170)
+	_versus_layer.add_child(_versus_title)
+	_versus_sub = _label("", 38)
+	_versus_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_versus_sub.set_anchors_preset(Control.PRESET_CENTER)
+	_versus_sub.position = Vector2(-560, 30)
+	_versus_sub.size = Vector2(1120, 70)
+	_versus_layer.add_child(_versus_sub)
+
+
+func _begin_versus_countdown(title: String, sub: String) -> void:
+	# Versus + 3-2-1 ¡A LUCHAR! estilo Smash 64. En tests/capturas se
+	# salta para no bloquear la verificación.
+	if _test_mode or _screenshot_mode or _bench_mode:
+		_versus_timer = 0.0
+		_countdown_timer = 0.0
+		if _versus_layer != null:
+			_versus_layer.visible = false
+		_show_banner("¡A LUCHAR!", 1.0)
+		return
+	if _versus_layer == null:
+		_build_versus()
+	_versus_title.text = title
+	_versus_sub.text = sub
+	_versus_layer.visible = true
+	_versus_timer = 1.35
+	_countdown_timer = 0.0
+	_countdown_last = 4
+
+
 func _build_touch_controls() -> void:
 	# Solo en pantallas táctiles (en escritorio, teclado/mando); la captura
 	# de verificación los fuerza para poder revisarlos.
@@ -1204,7 +1574,8 @@ func _build_touch_controls() -> void:
 	add_child(touch_layer)
 	var show := DisplayServer.is_touchscreen_available() or OS.has_feature("web_android") \
 			or OS.has_feature("web_ios") or "--smash-screenshot" in OS.get_cmdline_user_args() \
-			or "--smash-niveles-shot" in OS.get_cmdline_user_args()
+			or "--smash-niveles-shot" in OS.get_cmdline_user_args() \
+			or "--smash64-shot" in OS.get_cmdline_user_args()
 	touch_layer.visible = show
 	joystick = JoystickScript.new()
 	joystick.changed.connect(func(v: Vector2) -> void: _joy_value = v)
@@ -1268,6 +1639,9 @@ func reset_camera() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if (event is InputEventKey and event.pressed) or event is InputEventMouseButton \
+			or event is InputEventScreenTouch:
+		_unlock_audio()
 	# Órbita de cámara: solo llega aquí lo que no tocaron los botones
 	# (ellos consumen su toque con accept_event), así no se pelean.
 	if event is InputEventKey:
@@ -1316,6 +1690,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _toggle_mode() -> void:
+	_unlock_audio()
 	game_mode = "single" if game_mode == "arcade" else "arcade"
 	_update_mode_ui()
 
@@ -1332,6 +1707,7 @@ func _update_mode_ui() -> void:
 
 
 func _choose_fighter(cid: String) -> void:
+	_unlock_audio()
 	if game_mode == "arcade":
 		start_arcade(cid)
 	else:
@@ -1366,36 +1742,59 @@ func start_match(p_player_char: String, p_cpu_char := "") -> void:
 	_level_label.text = "%s en %s" % [CHAR_NAMES[rival], STAGE_NAMES[rival]]
 	_hud_layer.visible = true
 	state = "fight"
-	_show_banner("¡A LUCHAR!", 1.2)
+	_boss_level = false
+	_begin_versus_countdown("%s\nVS\n%s" % [CHAR_NAMES[p_player_char],
+			CHAR_NAMES[rival]], "en %s" % STAGE_NAMES[rival])
 
 
 func start_arcade(p_player_char: String) -> void:
 	player_char = p_player_char
+	game_mode = "arcade"
 	arcade_order = CHAR_ORDER.duplicate()
 	arcade_order.erase(p_player_char)
 	arcade_level = 0
+	_boss_level = false
 	_start_arcade_level()
 
 
 func _start_arcade_level() -> void:
-	var rival: String = arcade_order[arcade_level]
 	_menu_layer.visible = false
 	_over_layer.visible = false
+	if _boss_level:
+		# Jefe final: Super Papita Dorado gigante en la mansión, 5 vidas.
+		_build_stage("papita")
+		_create_fighters(player_char, "papita")
+		cpu.set_golden_boss()
+		cpu.lives = 5
+		_ai_factor = 1.38
+		_level_label.text = "JEFE FINAL: Super Papita Dorado en la mansión"
+		_hud_layer.visible = true
+		state = "fight"
+		_update_hud()
+		_begin_versus_countdown("%s\nVS\n¡SUPER PAPITA DORADO!" % CHAR_NAMES[player_char],
+				"Jefe final en la mansión · 5 vidas")
+		return
+	var rival: String = arcade_order[arcade_level]
 	_build_stage(rival)
 	_create_fighters(player_char, rival)
 	# Dificultad IA creciente por nivel.
 	_ai_factor = 0.72 + float(arcade_level) * 0.22
 	_level_label.text = "Nivel %d/%d: %s en %s" % [arcade_level + 1,
-			arcade_order.size(), CHAR_NAMES[rival], STAGE_NAMES[rival]]
+			arcade_order.size() + 1, CHAR_NAMES[rival], STAGE_NAMES[rival]]
 	_hud_layer.visible = true
 	state = "fight"
-	_show_banner("Nivel %d: %s" % [arcade_level + 1, CHAR_NAMES[rival]], 1.6)
+	_begin_versus_countdown("NIVEL %d\n%s VS %s" % [arcade_level + 1,
+			CHAR_NAMES[player_char], CHAR_NAMES[rival]],
+			"en %s" % STAGE_NAMES[rival])
 
 
 func _on_over_primary() -> void:
 	match _over_action:
 		"next_level":
 			arcade_level += 1
+			_start_arcade_level()
+		"boss_level":
+			_boss_level = true
 			_start_arcade_level()
 		"retry_level":
 			_start_arcade_level()
@@ -1424,7 +1823,33 @@ func _physics_process(delta: float) -> void:
 	else:
 		_time_factor = lerpf(_time_factor, 1.0, minf(1.0, delta * 6.0))
 	var fdelta := delta * _time_factor
+	# Versus y cuenta atrás 3-2-1: luchadores en pose, cámara viva.
+	if _versus_timer > 0.0 or _countdown_timer > 0.0:
+		if _versus_timer > 0.0:
+			_versus_timer -= delta
+			if _versus_timer <= 0.0:
+				_versus_layer.visible = false
+				_countdown_timer = 1.65
+				_countdown_last = 4
+		else:
+			_countdown_timer -= delta
+			var n := int(ceil(_countdown_timer / 0.55))
+			if n != _countdown_last and n >= 1:
+				_countdown_last = n
+				_show_banner(str(n), 0.55)
+				play_sfx("count")
+			if _countdown_timer <= 0.0:
+				_show_banner("¡A LUCHAR!", 0.9)
+				play_sfx("go")
+		_update_camera(delta)
+		_update_hud()
+		return
 	var input := _read_player_input()
+	# Objeto en mano: GOLPE usa/lanza el objeto en vez del puñetazo.
+	if input.attack and player.held_item != "" and player.grabbing == null:
+		_use_held_item(player, cpu)
+		input.attack = false
+		input.extra["attack_held"] = false
 	player.step(fdelta, input.move, input.jump, input.attack, input.special, cpu,
 			input.extra)
 	if _test_mode:
@@ -1434,12 +1859,19 @@ func _physics_process(delta: float) -> void:
 				"special_up": false, "drop_through": false})
 	else:
 		_update_ai(fdelta)
+		if _ai_attack and cpu.held_item != "" and cpu.grabbing == null:
+			_use_held_item(cpu, player)
+			_ai_attack = false
+			_ai_attack_held = false
 		cpu.step(fdelta, _ai_move, _ai_jump, _ai_attack, _ai_special, player,
 				{"shield_held": _ai_shield_held, "shield_pressed": _ai_shield_pressed,
 				"attack_held": _ai_attack_held, "grab_pressed": _ai_grab,
 				"special_up": _ai_special_up, "drop_through": false})
 	_separate_fighters()
 	_update_items(fdelta)
+	_update_stage_hazards(fdelta)
+	_update_held_visuals()
+	_update_respawn_platforms()
 	_update_finals(fdelta)
 	_ai_jump = false
 	_ai_attack = false
@@ -1510,6 +1942,47 @@ func _physics_process(delta: float) -> void:
 				img.save_png(out)
 				print("SMASH_SHOT_SAVED ", out, " ", img.get_size())
 				get_tree().quit()
+		elif _smash64_shot:
+			# Pose Smash 64: Sidra Man con porra de pan en el llagar,
+			# barril rodante, caja y estrella en el escenario.
+			player.position = Vector3(-5.2, 0, 0)
+			cpu.position = Vector3(3.4, 0, 0)
+			player.velocity = Vector3.ZERO
+			cpu.velocity = Vector3.ZERO
+			player.facing_dir = Vector3.RIGHT
+			cpu.facing_dir = Vector3.LEFT
+			player.percent = 35.0
+			cpu.percent = 68.0
+			player.held_item = "bat"
+			player.held_uses = 3
+			_ai_timer = 99.0
+			_ai_move = Vector3.ZERO
+			if not _test_flags.has("shot64"):
+				_test_flags["shot64"] = true
+				_barrel_timer = 0.0
+				_update_stage_hazards(0.016)
+				if rolling_barrels.size() > 0:
+					rolling_barrels[0].node.position = Vector3(-0.5, 0.62, 0)
+					rolling_barrels[0].dir = 0.0
+				_spawn_item("crate", Vector3(7.6, 0.7, 0))
+				_spawn_item("star", Vector3(-8.6, 1.6, 0))
+				_banner.text = ""
+			_update_held_visuals()
+			joystick.set_forced(Vector2(0.6, -0.4))
+			_joy_value = Vector2.ZERO
+			cam_yaw = 0.0
+			cam_pitch = 0.18
+			cam_zoom = 0.78
+			if _screenshot_time > 1.1:
+				_screenshot_mode = false
+				await RenderingServer.frame_post_draw
+				var img := get_viewport().get_texture().get_image()
+				var out := OS.get_environment("SMASH_SHOT")
+				if out == "":
+					out = OS.get_environment("HOME") + "/workspace/smash64.png"
+				img.save_png(out)
+				print("SMASH_SHOT_SAVED ", out, " ", img.get_size())
+				get_tree().quit()
 		else:
 			# Pose de gameplay Smash: Papita cargando smash con Final listo,
 			# rival tras su burbuja de escudo, bola Smash flotando y los
@@ -1556,7 +2029,9 @@ func _physics_process(delta: float) -> void:
 				print("SMASH_SHOT_SAVED ", out, " ", img.get_size())
 				get_tree().quit()
 	if _test_mode:
-		if _niveles_test:
+		if _smash64_test:
+			_run_smash64_test(delta)
+		elif _niveles_test:
 			_run_niveles_test(delta)
 		elif _stage_test:
 			_run_stage_test(delta)
@@ -1868,7 +2343,7 @@ func _run_test(delta: float) -> void:
 		_test_flags["done"] = true
 		_test_flags["ko"] = cpu.lives == int(_test_flags.get("lives_before", 3)) - 1
 		_test_flags["respawned"] = cpu.visible and cpu.respawn_timer <= 0.0 and cpu.percent == 0.0
-		print("SMASH_TEST_DEBUG player=", player.position, " cpu=", cpu.position,
+		print("SMASH_TEST_DEBUG state=", state, " stage=", current_stage, " lives=", cpu.lives, " dead=", cpu.dead, " respawn_t=", cpu.respawn_timer, " held=", player.held_item, " player=", player.position, " cpu=", cpu.position,
 				" cpu_percent=", cpu.percent, " facing=", player.facing_dir)
 		print("SMASH_TEST moved3d=", _test_flags.get("moved"), " hit_percent=", _test_flags.get("hit"),
 				" ko_life_lost=", _test_flags.get("ko"), " respawned=", _test_flags.get("respawned"))
@@ -1982,6 +2457,8 @@ func _read_player_input() -> Dictionary:
 			"grab_pressed": grab_now,
 			"special_up": screen.y < -0.42,
 			"drop_through": screen.y > 0.62,
+			"jump_held": jump_now,
+			"fast_fall": screen.y > 0.55,
 		},
 	}
 	_prev_jump = jump_now
@@ -2045,9 +2522,10 @@ func _update_ai(delta: float) -> void:
 	for it in items:
 		var to_item: Vector3 = it.node.position - cpu.position
 		to_item.y = 0.0
-		if to_item.length() < 6.5 and (it.kind == "smash_ball" or cpu.percent > 45.0):
+		if to_item.length() < 6.5 and (it.kind in ["smash_ball", "bat", "bomb",
+				"star", "crate"] or cpu.percent > 45.0):
 			_ai_move = to_item.normalized()
-			if it.kind == "smash_ball" and to_item.length() < 2.1 and randf() < 0.85:
+			if it.kind in ["smash_ball", "crate"] and to_item.length() < 2.1 and randf() < 0.85:
 				_ai_attack = true
 				_ai_attack_held = true
 				_ai_hold_attack = 0.08
@@ -2123,10 +2601,12 @@ func _check_blast_zones(f: Node3D) -> void:
 		clamped.z = cr.y
 	clamped.y = clampf(clamped.y, -6.0, 13.0)
 	spawn_ko_burst(clamped, f.accent)
+	play_sfx("ko")
 	_shake = maxf(_shake, 0.55)
 	_zoom_pulse = maxf(_zoom_pulse, 0.07)
 	_slowmo_timer = 0.95 if f.lives <= 1 else 0.55 # KO final: más lenta
 	if f.lives <= 0:
+		_show_banner("¡K.O.!", 1.4)
 		f.dead = true
 		f.visible = false
 		_end_match(cpu if f == player else player)
@@ -2135,7 +2615,7 @@ func _check_blast_zones(f: Node3D) -> void:
 		f.velocity = Vector3.ZERO
 		# Reaparece sobre la plataforma superior tras la pausa (ver _process).
 		f.set_meta("respawn_at", Time.get_ticks_msec() + 1100)
-		_show_banner("¡%s pierde una vida!" % f.display_name, 1.2)
+		_show_banner("¡K.O.! %s pierde una vida" % f.display_name, 1.3)
 	_update_hud()
 
 
@@ -2179,11 +2659,16 @@ func _end_match(winner: Node3D) -> void:
 	state = "over"
 	_show_banner("", 0.0)
 	if game_mode == "arcade" and arcade_order.size() > 0:
-		if winner == player and arcade_level >= arcade_order.size() - 1:
+		if winner == player and _boss_level:
 			_over_title.text = "¡CAMPEÓN: %s!" % player.display_name.to_upper()
-			_over_subtitle.text = "Has vencido a todos, cada uno en su sitio."
+			_over_subtitle.text = "¡Has vencido al Super Papita Dorado!"
 			_over_primary.text = "Jugar otra vez"
 			_over_action = "arcade_again"
+		elif winner == player and arcade_level >= arcade_order.size() - 1:
+			_over_title.text = "¡ÚLTIMO NIVEL SUPERADO!"
+			_over_subtitle.text = "Queda el jefe final: Super Papita Dorado en la mansión."
+			_over_primary.text = "¡A por el jefe!"
+			_over_action = "boss_level"
 		elif winner == player:
 			var next_rival: String = arcade_order[arcade_level + 1]
 			_over_title.text = "¡NIVEL %d SUPERADO!" % (arcade_level + 1)
@@ -2193,8 +2678,9 @@ func _end_match(winner: Node3D) -> void:
 			_over_action = "next_level"
 		else:
 			_over_title.text = "¡GANA %s!" % cpu.display_name.to_upper()
-			_over_subtitle.text = "Nivel %d: %s en %s. ¡A reintentarlo!" % [
-					arcade_level + 1, CHAR_NAMES[cpu_char], STAGE_NAMES[cpu_char]]
+			_over_subtitle.text = ("Jefe final en la mansión. ¡A reintentarlo!"
+					if _boss_level else "Nivel %d: %s en %s. ¡A reintentarlo!" % [
+					arcade_level + 1, CHAR_NAMES[cpu_char], STAGE_NAMES[cpu_char]])
 			_over_primary.text = "Reintentar nivel"
 			_over_action = "retry_level"
 		_over_secondary.text = "Cambiar luchador"
@@ -2208,12 +2694,17 @@ func _end_match(winner: Node3D) -> void:
 
 
 func on_hit(attacker: Node3D, defender: Node3D, damage: float, knock_scale: float) -> void:
+	play_sfx("punch")
 	# Hitstop selectivo: atacante y defensor se congelan unos frames,
 	# más con golpes fuertes y % alto. Cámara y partículas no se paran.
 	var hs := clampf(0.035 + damage * 0.004 + defender.percent * 0.00035
 			+ (knock_scale - 1.0) * 0.05, 0.04, 0.14)
 	last_hitstop = hs
 	hit_count += 1
+	# Combos a % bajo: conectar un golpe normal recarga antes el siguiente.
+	if attacker != null and is_instance_valid(attacker) and damage <= 9.0 \
+			and defender.percent < 55.0:
+		attacker.attack_cooldown = minf(attacker.attack_cooldown, 0.16)
 	defender.hitstop = maxf(defender.hitstop, hs)
 	if attacker != null and is_instance_valid(attacker):
 		attacker.hitstop = maxf(attacker.hitstop, hs)
@@ -2263,6 +2754,7 @@ func spawn_block_spark(pos: Vector3) -> void:
 
 
 func on_block(attacker: Node3D, defender: Node3D, damage: float, knock_scale: float) -> void:
+	play_sfx("shield")
 	# Bloquear también da un mini hitstop, más corto que conectar.
 	var hs := clampf(0.025 + damage * 0.002, 0.03, 0.07)
 	defender.hitstop = maxf(defender.hitstop, hs)
@@ -2270,34 +2762,177 @@ func on_block(attacker: Node3D, defender: Node3D, damage: float, knock_scale: fl
 		attacker.hitstop = maxf(attacker.hitstop, hs)
 
 
-func _spawn_item(kind: String) -> void:
+const ITEM_NAMES := {"smash_ball": "¡Bola Smash!", "apple": "¡Manzana!",
+		"bat": "¡Porra de pan!", "bomb": "¡Bomba!", "star": "¡Estrella!",
+		"heart": "¡Corazón!", "crate": "¡Caja!"}
+
+func _make_item_visual(kind: String) -> Node3D:
 	var node := Node3D.new()
-	var a := randf_range(0.0, TAU)
-	var rr := randf_range(1.5, 6.5)
-	node.position = Vector3(cos(a) * rr, 7.5, sin(a) * rr)
-	add_child(node)
-	if kind == "smash_ball":
-		var ball := _add_sphere(node, 0.62, Vector3.ZERO, Color(0.25, 0.75, 1.0))
-		var m := StandardMaterial3D.new()
-		m.albedo_color = Color(0.3, 0.8, 1.0, 0.92)
-		m.emission_enabled = true
-		m.emission = Color(0.25, 0.7, 1.0)
-		m.emission_energy_multiplier = 1.7
-		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		ball.material_override = m
-		# Cruz negra clásica de la bola Smash, dibujada con cajas.
-		_add_box(node, Vector3(0.2, 1.3, 0.2), Vector3.ZERO, Color(0.05, 0.05, 0.1))
-		_add_box(node, Vector3(1.3, 0.2, 0.2), Vector3.ZERO, Color(0.05, 0.05, 0.1))
-		_add_box(node, Vector3(0.2, 0.2, 1.3), Vector3.ZERO, Color(0.05, 0.05, 0.1))
+	match kind:
+		"smash_ball":
+			var ball := _add_sphere(node, 0.62, Vector3.ZERO, Color(0.25, 0.75, 1.0))
+			var m := StandardMaterial3D.new()
+			m.albedo_color = Color(0.3, 0.8, 1.0, 0.92)
+			m.emission_enabled = true
+			m.emission = Color(0.25, 0.7, 1.0)
+			m.emission_energy_multiplier = 1.7
+			m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			ball.material_override = m
+			_add_box(node, Vector3(0.2, 1.3, 0.2), Vector3.ZERO, Color(0.05, 0.05, 0.1))
+			_add_box(node, Vector3(1.3, 0.2, 0.2), Vector3.ZERO, Color(0.05, 0.05, 0.1))
+		"bat": # porra de pan original: barra dorada con mango
+			_add_cyl(node, 0.3, 0.36, 1.7, Vector3(0, 0.45, 0), Color(0.92, 0.68, 0.34),
+					Vector3(0, 0, 0.5))
+			_add_sphere(node, 0.38, Vector3(-0.42, 1.18, 0), Color(0.98, 0.78, 0.42))
+			_add_cyl(node, 0.11, 0.13, 0.7, Vector3(0.42, -0.35, 0), Color(0.55, 0.36, 0.18),
+					Vector3(0, 0, 0.5))
+		"bomb": # bomba redonda negra con mecha chispeante
+			_add_sphere(node, 0.55, Vector3.ZERO, Color(0.12, 0.12, 0.18))
+			_add_sphere(node, 0.18, Vector3(-0.2, 0.22, 0.45), Color(0.75, 0.85, 1.0))
+			_add_cyl(node, 0.16, 0.2, 0.3, Vector3(0, 0.58, 0), Color(0.45, 0.45, 0.5))
+			_add_sphere(node, 0.16, Vector3(0.18, 0.88, 0), Color(1.0, 0.75, 0.2))
+		"star": # estrella de invencibilidad, dibujada con cajas cruzadas
+			var sm := StandardMaterial3D.new()
+			sm.albedo_color = Color(1.0, 0.85, 0.2)
+			sm.emission_enabled = true
+			sm.emission = Color(1.0, 0.75, 0.15)
+			sm.emission_energy_multiplier = 1.4
+			sm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			for rot in [0.0, PI / 2.5, -PI / 2.5]:
+				var bar := _add_box(node, Vector3(0.34, 1.35, 0.3), Vector3.ZERO,
+						Color(1.0, 0.85, 0.2), Vector3(0, 0, rot))
+				bar.material_override = sm
+			for ex in [-0.14, 0.14]:
+				_add_sphere(node, 0.07, Vector3(ex, 0.12, 0.18), Color(0.1, 0.08, 0.05))
+		"heart":
+			_add_sphere(node, 0.42, Vector3(-0.28, 0.22, 0), Color(0.95, 0.2, 0.3))
+			_add_sphere(node, 0.42, Vector3(0.28, 0.22, 0), Color(0.95, 0.2, 0.3))
+			_add_box(node, Vector3(0.78, 0.78, 0.55), Vector3(0, -0.18, 0),
+					Color(0.95, 0.2, 0.3), Vector3(0, 0, PI / 4.0))
+		"crate": # caja de madera que se rompe y suelta objeto
+			_add_box(node, Vector3(1.25, 1.25, 1.25), Vector3.ZERO, Color(0.72, 0.52, 0.3))
+			_add_box(node, Vector3(1.35, 0.22, 1.35), Vector3(0, 0.52, 0), Color(0.55, 0.38, 0.2))
+			_add_box(node, Vector3(1.35, 0.22, 1.35), Vector3(0, -0.52, 0), Color(0.55, 0.38, 0.2))
+			_add_box(node, Vector3(0.22, 1.3, 0.1), Vector3(0, 0, 0.64), Color(0.55, 0.38, 0.2),
+					Vector3(0, 0, 0.7))
+			_add_box(node, Vector3(0.22, 1.3, 0.1), Vector3(0, 0, 0.64), Color(0.55, 0.38, 0.2),
+					Vector3(0, 0, -0.7))
+		_: # manzana
+			_add_sphere(node, 0.42, Vector3.ZERO, Color(0.9, 0.16, 0.14), Vector3(1, 0.92, 1))
+			_add_box(node, Vector3(0.09, 0.34, 0.09), Vector3(0, 0.48, 0), Color(0.4, 0.25, 0.12),
+					Vector3(0, 0, 0.25))
+			_add_sphere(node, 0.2, Vector3(0.22, 0.58, 0), Color(0.3, 0.75, 0.3),
+					Vector3(1.3, 0.45, 0.7))
+	return node
+
+
+func _spawn_item(kind: String, at_pos := Vector3(999, 999, 0)) -> void:
+	var node := _make_item_visual(kind)
+	if at_pos.x > 900.0:
+		node.position = Vector3(randf_range(-9.0, 9.0), 8.5, 0)
 	else:
-		_add_sphere(node, 0.42, Vector3.ZERO, Color(0.9, 0.16, 0.14), Vector3(1, 0.92, 1))
-		_add_box(node, Vector3(0.09, 0.34, 0.09), Vector3(0, 0.48, 0), Color(0.4, 0.25, 0.12),
-				Vector3(0, 0, 0.25))
-		_add_sphere(node, 0.2, Vector3(0.22, 0.58, 0), Color(0.3, 0.75, 0.3),
-				Vector3(1.3, 0.45, 0.7))
+		node.position = at_pos
+	add_child(node)
+	# Indicador claro: nombre flotante sobre el objeto.
+	var lbl := Label3D.new()
+	lbl.text = ITEM_NAMES.get(kind, kind)
+	lbl.font_size = 72
+	lbl.pixel_size = 0.0075
+	lbl.position = Vector3(0, 1.25, 0)
+	lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	lbl.modulate = Color(1.0, 0.92, 0.45)
+	lbl.outline_size = 14
+	lbl.outline_modulate = Color(0.1, 0.08, 0.2, 0.9)
+	node.add_child(lbl)
+	var health := 18.0 if kind == "smash_ball" else (22.0 if kind == "crate" else 1.0)
 	items.append({"node": node, "kind": kind, "vel": Vector3(0, -1.2, 0),
-			"health": 18.0, "landed": false, "bob": randf_range(0.0, TAU)})
-	_show_banner("¡Bola Smash!" if kind == "smash_ball" else "¡Manzana!", 1.0)
+			"health": health, "landed": false, "bob": randf_range(0.0, TAU),
+			"thrown": false, "owner": null, "life": 22.0})
+	_show_banner(ITEM_NAMES.get(kind, kind), 1.0)
+	play_sfx("item_spawn")
+
+
+func _pickup_item(it: Dictionary, f: Node3D) -> void:
+	var kind: String = it.kind
+	items.erase(it)
+	it.node.queue_free()
+	match kind:
+		"apple":
+			f.percent = maxf(0.0, f.percent - 18.0)
+			_show_banner("%s come la manzana: -18%%" % f.display_name, 1.1)
+		"heart":
+			f.percent = maxf(0.0, f.percent - 50.0)
+			_show_banner("%s: ¡corazón! -50%%" % f.display_name, 1.2)
+		"star":
+			f.star_timer = 6.0
+			f.invuln = maxf(f.invuln, 6.0)
+			_show_banner("¡%s es invencible!" % f.display_name, 1.2)
+		"bat", "bomb":
+			f.held_item = kind
+			f.held_uses = 3 if kind == "bat" else 1
+			_show_banner("%s coge %s · GOLPE para usar" % [f.display_name,
+					"la porra de pan" if kind == "bat" else "la bomba"], 1.2)
+	spawn_hit_spark(f.position + Vector3(0, 1.3, 0), Color(0.5, 1.0, 0.55))
+	play_sfx("item_pickup")
+	_update_hud()
+
+
+func _use_held_item(f: Node3D, opponent: Node3D) -> void:
+	# GOLPE con objeto: porra = golpe fortísimo; bomba = lanzarla.
+	if f.held_item == "bat":
+		f._attack_kind = "kick"
+		f._attack_dur = 0.42
+		f._attack_anim = 0.42
+		f.attack_cooldown = maxf(f.attack_cooldown, 0.5)
+		play_sfx("swing")
+		if opponent != null and is_instance_valid(opponent):
+			var to_o: Vector3 = opponent.position - f.position
+			if absf(to_o.x) < 3.1 and absf(to_o.y) < 2.2 \
+					and signf(to_o.x) == signf(f.facing_dir.x):
+				opponent.take_hit(18.0, Vector3(signf(f.facing_dir.x), 0, 0), 1.95, f)
+		on_attack_swing(f, 18.0, 3.0)
+		f.held_uses -= 1
+		if f.held_uses <= 0:
+			f.held_item = ""
+			_show_banner("¡La porra se rompe!", 0.8)
+	elif f.held_item == "bomb":
+		f.held_item = ""
+		f._attack_anim = 0.36
+		var node := _make_item_visual("bomb")
+		node.position = f.position + Vector3(f.facing_dir.x * 1.1, 1.7, 0)
+		add_child(node)
+		items.append({"node": node, "kind": "bomb",
+				"vel": Vector3(f.facing_dir.x * 11.0, 6.5, 0),
+				"health": 1.0, "landed": false, "bob": 0.0,
+				"thrown": true, "owner": f, "life": 4.0})
+		play_sfx("throw")
+
+
+func _explode_bomb(it: Dictionary) -> void:
+	var pos: Vector3 = it.node.position
+	items.erase(it)
+	it.node.queue_free()
+	spawn_ko_burst(pos, Color(1.0, 0.55, 0.15))
+	_burst(pos, Color(1.0, 0.8, 0.3), 26, 8.0, 1.4)
+	_shake = maxf(_shake, 0.45)
+	play_sfx("explosion")
+	_show_banner("¡BOOM!", 0.8)
+	for f in fighters:
+		var d: Vector3 = f.position + Vector3(0, 1.0, 0) - pos
+		if d.length() < 3.4 and f.respawn_timer <= 0.0:
+			var dir3 := Vector3(signf(d.x) if absf(d.x) > 0.2 else 1.0, 0, 0)
+			f.invuln = 0.0 # la bomba también pega a quien la lanzó
+			f.take_hit(16.0, dir3, 1.55, it.owner)
+
+
+func _break_crate(it: Dictionary, attacker: Node3D) -> void:
+	var pos: Vector3 = it.node.position
+	items.erase(it)
+	it.node.queue_free()
+	_burst(pos, Color(0.72, 0.52, 0.3), 20, 6.0, 1.1)
+	play_sfx("crate")
+	var drop: String = ["bat", "heart", "star", "bomb", "apple"][randi() % 5]
+	_spawn_item(drop, pos + Vector3(0, 0.8, 0))
 
 
 func _update_items(delta: float) -> void:
@@ -2305,41 +2940,214 @@ func _update_items(delta: float) -> void:
 		_item_timer -= delta
 		if _item_timer <= 0.0 and items.size() < 2:
 			_spawn_item(_item_kind_next)
-			_item_kind_next = "apple" if _item_kind_next == "smash_ball" else "smash_ball"
-			_item_timer = randf_range(11.0, 16.0)
+			_item_index = (_item_index + 1) % ITEM_ROTATION.size()
+			_item_kind_next = ITEM_ROTATION[_item_index]
+			_item_timer = randf_range(10.0, 15.0)
 	for it in items.duplicate():
 		var node: Node3D = it.node
 		it.bob += delta * 2.4
+		it.life -= delta
+		if it.life <= 0.0 and not it.thrown:
+			items.erase(it)
+			node.queue_free()
+			continue
 		if it.kind == "smash_ball":
-			# Flota y deriva despacio sobre la arena, como en Smash.
-			if node.position.y > 2.6:
+			if node.position.y > 2.8:
 				node.position.y -= delta * 1.6
 			node.position.y += sin(it.bob) * delta * 0.55
-			node.position.x += sin(it.bob * 0.37) * delta * 0.8
-			node.position.z += cos(it.bob * 0.29) * delta * 0.8
+			node.position.x += sin(it.bob * 0.37) * delta * 0.9
+			node.position.x = clampf(node.position.x, -11.0, 11.0)
 			node.rotation.y += delta * 1.8
-			if randf() < 0.25:
+			if randf() < 0.2:
 				spawn_charge_spark(node.position, Color(0.5, 0.85, 1.0), 0.5)
-		else:
-			if not it.landed:
-				it.vel.y -= 18.0 * delta
-				node.position += it.vel * delta
-				var ground := _ground_height_at(node.position)
-				if ground > -50.0 and node.position.y <= ground + 0.45:
-					node.position.y = ground + 0.45
-					it.landed = true
-			else:
-				node.rotation.y += delta * 2.0
-			# Recogerla baja el porcentaje.
+			continue
+		# Objetos físicos: caen, aterrizan y se cogen tocándolos.
+		if it.thrown:
+			it.vel.y -= 24.0 * delta
+			node.position += it.vel * delta
+			node.rotation.z -= delta * 7.0
+			var ground := _ground_height_at(node.position)
+			var hit_fighter := false
 			for f in fighters:
-				if f.respawn_timer <= 0.0 and node.position.distance_to(
-						f.position + Vector3(0, 0.9, 0)) < 1.05:
-					f.percent = maxf(0.0, f.percent - 18.0)
-					spawn_hit_spark(node.position, Color(0.45, 1.0, 0.5))
-					_show_banner("%s come la manzana: -18%%" % f.display_name, 1.1)
-					items.erase(it)
-					node.queue_free()
-					break
+				if f != it.owner and node.position.distance_to(
+						f.position + Vector3(0, 1.1, 0)) < 1.25:
+					hit_fighter = true
+			if hit_fighter or (ground > -50.0 and node.position.y <= ground + 0.55) \
+					or node.position.y < -4.0 or it.life <= 0.0:
+				_explode_bomb(it)
+			continue
+		if not it.landed:
+			it.vel.y -= 18.0 * delta
+			node.position += it.vel * delta
+			var ground2 := _ground_height_at(node.position)
+			if ground2 > -50.0 and node.position.y <= ground2 + 0.6:
+				node.position.y = ground2 + 0.6
+				it.landed = true
+				spawn_dust(node.position, 0.7)
+		else:
+			node.rotation.y += delta * 1.6
+			node.position.y += sin(it.bob) * delta * 0.12
+		if it.kind == "crate":
+			continue # la caja se rompe a golpes, no se coge
+		for f in fighters:
+			var can_take: bool = it.kind in ["apple", "heart", "star"] or f.held_item == ""
+			if can_take and f.respawn_timer <= 0.0 and node.position.distance_to(
+					f.position + Vector3(0, 1.1, 0)) < 1.35:
+				_pickup_item(it, f)
+				break
+
+
+func _update_held_visuals() -> void:
+	for f in fighters:
+		var vis: Node3D = _held_visuals.get(f)
+		if f.held_item == "":
+			if vis != null and is_instance_valid(vis):
+				vis.queue_free()
+			_held_visuals.erase(f)
+			continue
+		if vis == null or not is_instance_valid(vis) or vis.get_meta("kind") != f.held_item:
+			if vis != null and is_instance_valid(vis):
+				vis.queue_free()
+			vis = _make_item_visual(f.held_item)
+			vis.set_meta("kind", f.held_item)
+			vis.scale = Vector3.ONE * 0.85
+			add_child(vis)
+			_held_visuals[f] = vis
+		vis.position = f.position + Vector3(f.facing_dir.x * 1.25, 1.65, 0.35)
+		vis.rotation.z = -f.facing_dir.x * 0.5
+
+
+func _update_respawn_platforms() -> void:
+	for f in fighters:
+		var plat: Node3D = _respawn_platforms.get(f)
+		if f.respawn_platform_timer <= 0.0:
+			if plat != null and is_instance_valid(plat):
+				plat.visible = false
+			continue
+		if plat == null or not is_instance_valid(plat):
+			plat = Node3D.new()
+			add_child(plat)
+			_add_cyl(plat, 1.7, 1.45, 0.22, Vector3.ZERO, Color(0.75, 0.85, 1.0))
+			_add_cyl(plat, 1.15, 0.25, 0.8, Vector3(0, -0.5, 0), Color(0.45, 0.6, 0.95))
+			_respawn_platforms[f] = plat
+		plat.visible = true
+		plat.position = f.position + Vector3(0, -0.14, 0)
+
+
+
+func _update_stage_hazards(delta: float, force := false) -> void:
+	if _test_mode and not force:
+		return # en tests solo cuando el test lo pide (determinista)
+	_stage_time += delta
+	match current_stage:
+		"banana":
+			# Barril cañón: caer cerca de un lateral te dispara de vuelta.
+			for f in fighters:
+				_cannon_cd[f] = maxf(0.0, float(_cannon_cd.get(f, 0.0)) - delta)
+				if f.respawn_timer > 0.0 or f.dead or _cannon_cd[f] > 0.0:
+					continue
+				for side in [-1.0, 1.0]:
+					var cannon := Vector3(side * 15.6, -3.4, 0)
+					if f.position.distance_to(cannon) < 3.1 and f.position.y < -0.8:
+						_cannon_cd[f] = 2.5
+						f.position = cannon + Vector3(0, 0.8, 0)
+						f.velocity = Vector3(-side * 10.5, 17.5, 0)
+						f.invuln = maxf(f.invuln, 0.9)
+						f.jumps_left = 2
+						f.recovery_used = false
+						f.hitstun = 0.0
+						spawn_ko_burst(cannon, Color(1.0, 0.8, 0.3))
+						_show_banner("¡BARRIL CAÑÓN!", 0.9)
+						play_sfx("cannon")
+						break
+		"papita":
+			# Fantasma que cruza la mansión empujando suave.
+			if _ghost_node != null and is_instance_valid(_ghost_node):
+				_ghost_node.position.x += _ghost_dir * delta * 3.4
+				_ghost_node.position.y = 2.3 + sin(_stage_time * 2.2) * 0.45
+				if absf(_ghost_node.position.x) > 15.0:
+					_ghost_dir = -_ghost_dir
+					_ghost_node.position.x = clampf(_ghost_node.position.x, -15.0, 15.0)
+				for f in fighters:
+					_ghost_cd[f] = maxf(0.0, float(_ghost_cd.get(f, 0.0)) - delta)
+					if _ghost_cd[f] <= 0.0 and f.respawn_timer <= 0.0 \
+							and f.position.distance_to(_ghost_node.position) < 1.7:
+						_ghost_cd[f] = 1.4
+						f.velocity.x += _ghost_dir * 6.5
+						f.velocity.y = maxf(f.velocity.y, 3.5)
+						spawn_hit_spark(f.position + Vector3(0, 1.2, 0),
+								Color(0.8, 0.9, 1.0))
+						_show_banner("¡El fantasma empuja!", 0.8)
+						play_sfx("ghost")
+		"faba":
+			# Vapor de la cazuela: eleva a quien salta sobre la olla.
+			for f in fighters:
+				if f.respawn_timer <= 0.0 and absf(f.position.x) < 2.7 \
+						and f.position.y > -1.2 and f.position.y < 3.4 and not f.shielding:
+					f.velocity.y = minf(f.velocity.y + 46.0 * delta, 9.5)
+					if randf() < 0.35:
+						spawn_charge_spark(f.position + Vector3(randf_range(-0.6, 0.6), 0.2, 0),
+								Color(1, 1, 1), 0.6)
+		"mexican":
+			# Sombrero que sube/baja + viento de arena ocasional.
+			if _sombrero_node != null and is_instance_valid(_sombrero_node):
+				var y := 5.0 + sin(_stage_time * 0.85) * 1.05
+				_sombrero_node.position.y = y
+				if not _dynamic_platform.is_empty():
+					_dynamic_platform["top"] = y + 0.15
+			_wind_timer -= delta
+			if _wind_timer <= 0.0:
+				_wind_timer = randf_range(11.0, 16.0)
+				_wind_active = 3.0
+				_wind_dir = 1.0 if randf() < 0.5 else -1.0
+				_show_banner("¡Viento de arena!", 1.0)
+				play_sfx("wind")
+			if _wind_active > 0.0:
+				_wind_active -= delta
+				for f in fighters:
+					if f.respawn_timer <= 0.0 and not f.shielding:
+						f.velocity.x += _wind_dir * 7.5 * delta
+				if randf() < 0.6:
+					spawn_dust(Vector3(-_wind_dir * 12.0, randf_range(0.3, 2.5), 0), 1.2)
+		"sidra":
+			# Barril rodante que cruza las bases: hay que saltarlo.
+			_barrel_timer -= delta
+			if _barrel_timer <= 0.0 and rolling_barrels.size() < 1:
+				_barrel_timer = randf_range(8.0, 12.0)
+				var dir_r := 1.0 if randf() < 0.5 else -1.0
+				var node := Node3D.new()
+				node.position = Vector3(-dir_r * 13.5, 0.62, 0)
+				add_child(node)
+				_add_cyl(node, 0.62, 0.62, 1.05, Vector3.ZERO,
+						Color(0.58, 0.4, 0.23), Vector3(PI / 2.0, 0, 0))
+				for dz in [-0.38, 0.38]:
+					var band := MeshInstance3D.new()
+					var tm := TorusMesh.new()
+					tm.inner_radius = 0.6
+					tm.outer_radius = 0.7
+					tm.rings = 16
+					tm.ring_segments = 6
+					band.mesh = tm
+					band.position = Vector3(0, 0, dz)
+					band.material_override = _mat(Color(0.3, 0.3, 0.34))
+					node.add_child(band)
+				rolling_barrels.append({"node": node, "dir": dir_r, "hit": {}})
+				_show_banner("¡Barril rodante!", 0.9)
+			for rb in rolling_barrels.duplicate():
+				rb.node.position.x += rb.dir * delta * 5.2
+				rb.node.rotation.z -= rb.dir * delta * 8.0
+				# Baja al hueco central y sube a la otra base rodando.
+				var ax := absf(rb.node.position.x)
+				rb.node.position.y = -0.28 if ax < 3.4 else 0.62
+				for f in fighters:
+					if not rb.hit.has(f) and f.respawn_timer <= 0.0 \
+							and f.position.distance_to(rb.node.position) < 1.45:
+						rb.hit[f] = true
+						f.take_hit(6.0, Vector3(rb.dir, 0, 0), 0.85, null)
+						play_sfx("barrel")
+				if ax > 15.5:
+					rolling_barrels.erase(rb)
+					rb.node.queue_free()
 
 
 func _ground_height_at(pos: Vector3) -> float:
@@ -2352,21 +3160,33 @@ func _ground_height_at(pos: Vector3) -> float:
 
 
 func on_attack_swing(attacker: Node3D, damage: float, reach: float) -> void:
+	damage = maxf(damage, 6.0) # el jab flojo también rompe objetos
 	# Los golpes también pegan a la bola Smash.
 	for it in items.duplicate():
-		if it.kind != "smash_ball":
+		if it.kind not in ["smash_ball", "crate"]:
 			continue
 		var to_item: Vector3 = it.node.position - (attacker.position + Vector3(0, 1.1, 0))
 		var flat := Vector3(to_item.x, 0, to_item.z)
-		if flat.length() < reach + 0.5 and absf(to_item.y) < 2.0 \
+		if flat.length() < reach + 0.5 and absf(to_item.y) < 2.2 \
 				and (flat.length() < 0.9 or flat.normalized().dot(attacker.facing_dir) > 0.15):
-			_damage_smash_ball(it, attacker, damage)
+			if it.kind == "crate":
+				it.health -= damage
+				spawn_hit_spark(it.node.position, Color(0.85, 0.65, 0.4))
+				if it.health <= 0.0:
+					_break_crate(it, attacker)
+			else:
+				_damage_smash_ball(it, attacker, damage)
 
 
 func try_projectile_hit_item(proj: Node3D, owner_fighter: Node3D, damage: float) -> bool:
 	for it in items.duplicate():
-		if it.kind == "smash_ball" and proj.position.distance_to(it.node.position) < 0.95:
-			_damage_smash_ball(it, owner_fighter, damage)
+		if it.kind in ["smash_ball", "crate"] and proj.position.distance_to(it.node.position) < 1.05:
+			if it.kind == "crate":
+				it.health -= damage
+				if it.health <= 0.0:
+					_break_crate(it, owner_fighter)
+			else:
+				_damage_smash_ball(it, owner_fighter, damage)
 			return true
 	return false
 
@@ -2385,6 +3205,7 @@ func _damage_smash_ball(it: Dictionary, attacker: Node3D, damage: float) -> void
 
 
 func activate_final(attacker: Node3D, opponent: Node3D) -> void:
+	play_sfx("final")
 	_show_banner("¡FINAL SMASH!", 1.3)
 	_shake = maxf(_shake, 0.5)
 	_zoom_pulse = maxf(_zoom_pulse, 0.06)
@@ -2652,7 +3473,7 @@ func _update_camera(delta: float) -> void:
 			clampf(1.6 + mid.y * 0.35, 1.5, 5.2), 0)
 	_shake = maxf(0.0, _shake - delta * 1.8)
 	_zoom_pulse = maxf(0.0, _zoom_pulse - delta * 0.22)
-	var dist := clampf(18.5 + separation * 0.85, 19.0, 31.0) * cam_zoom * (1.0 - _zoom_pulse)
+	var dist := clampf(16.2 + separation * 0.78, 16.8, 27.5) * cam_zoom * (1.0 - _zoom_pulse)
 	var target := focus + Vector3(cam_yaw * 5.0, 2.2 + cam_pitch * 7.0, dist)
 	camera.position = camera.position.lerp(target, minf(1.0, delta * 5.0))
 	if _shake > 0.0:
@@ -2808,4 +3629,128 @@ func _run_niveles_test(delta: float) -> void:
 					" kb_mid_y=", snappedf(float(_test_flags.get("kb_mid_y", 0)), 0.1),
 					" kb_high=", snappedf(float(_test_flags.get("kb_high", 0)), 0.1),
 					" kb_smash100=", snappedf(float(_test_flags.get("kb_smash", 0)), 0.1))
+			get_tree().quit()
+
+func _run_smash64_test(delta: float) -> void:
+	# Objetos 64, peligros de escenario, cuenta atrás, jefe y físicas.
+	_test_time += delta
+	var phase: int = int(_test_flags.get("phase", 0))
+	match phase:
+		0:
+			_begin_versus_countdown("VS", "test")
+			_test_flags["countdown_free"] = _versus_timer <= 0.0 and _countdown_timer <= 0.0
+			# Porra de pan: coger tocando y pegar fortísimo con GOLPE.
+			player.position = Vector3(-6.0, 0, 0)
+			player.velocity = Vector3.ZERO
+			player.on_ground = true
+			player.facing_dir = Vector3.RIGHT
+			cpu.position = Vector3(-3.6, 0, 0)
+			cpu.velocity = Vector3.ZERO
+			cpu.percent = 0.0
+			_spawn_item("bat", player.position + Vector3(0, 1.1, 0))
+			_update_items(0.016)
+			_test_flags["bat_pickup"] = player.held_item == "bat"
+			_use_held_item(player, cpu)
+			_test_flags["bat_hit"] = cpu.percent >= 18.0
+			# Bomba: coger, lanzar y que explote pegando.
+			player.held_item = ""
+			cpu.percent = 0.0
+			cpu.hitstun = 0.0
+			cpu.invuln = 0.0
+			_spawn_item("bomb", player.position + Vector3(0, 1.1, 0))
+			_update_items(0.016)
+			_test_flags["bomb_pickup"] = player.held_item == "bomb"
+			_use_held_item(player, cpu)
+			for i in 90:
+				_update_items(0.016)
+				if cpu.percent > 0.0:
+					break
+			_test_flags["bomb_boom"] = cpu.percent >= 16.0
+			# Estrella y corazón.
+			player.percent = 80.0
+			_spawn_item("heart", player.position + Vector3(0, 1.1, 0))
+			_update_items(0.016)
+			_test_flags["heart"] = player.percent <= 30.0
+			_spawn_item("star", player.position + Vector3(0, 1.1, 0))
+			_update_items(0.016)
+			_test_flags["star"] = player.star_timer > 0.0 and player.invuln > 0.0
+			player.star_timer = 0.0
+			player.invuln = 0.0
+			# Caja: romperla a golpes suelta objeto.
+			var before := items.size()
+			_spawn_item("crate", player.position + Vector3(1.8, 0.7, 0))
+			for i in 3:
+				on_attack_swing(player, 9.0, 2.6)
+			_test_flags["crate_drop"] = items.size() >= before + 1
+			for it in items.duplicate():
+				it.node.queue_free()
+			items.clear()
+			# Jab en combo de 3 y tech.
+			player._release_attack(cpu, 0.0)
+			var jab1: int = player._jab_stage
+			player.attack_cooldown = 0.0
+			player._release_attack(cpu, 0.0)
+			_test_flags["jab_combo"] = jab1 == 1 and player._jab_stage == 2
+			# Barril cañón de Jungle Japes (escenario banana actual).
+			start_match("papita", "banana")
+			player.position = Vector3(14.8, -2.6, 0)
+			player.velocity = Vector3(0, -6, 0)
+			_update_stage_hazards(0.016, true)
+			_test_flags["cannon"] = player.velocity.y > 12.0 and player.velocity.x < -5.0
+			# Vapor de la cazuela.
+			start_match("papita", "faba")
+			player.position = Vector3(0, 0.5, 0)
+			player.velocity = Vector3.ZERO
+			player.shielding = false
+			_update_stage_hazards(0.1, true)
+			_test_flags["steam"] = player.velocity.y > 2.0
+			# Fantasma, sombrero móvil y barril rodante existen/funcionan.
+			start_match("banana", "papita")
+			_test_flags["ghost"] = _ghost_node != null
+			var gx: float = _ghost_node.position.x
+			_update_stage_hazards(0.5, true)
+			_test_flags["ghost_moves"] = absf(_ghost_node.position.x - gx) > 0.5
+			start_match("banana", "mexican")
+			_test_flags["sombrero"] = _sombrero_node != null and not _dynamic_platform.is_empty()
+			var sy: float = _sombrero_node.position.y
+			_update_stage_hazards(0.7, true)
+			_test_flags["sombrero_moves"] = absf(_sombrero_node.position.y - sy) > 0.05
+			start_match("banana", "sidra")
+			_barrel_timer = 0.0
+			_update_stage_hazards(0.016, true)
+			_test_flags["rolling_barrel"] = rolling_barrels.size() == 1
+			# Plataforma de reaparición.
+			cpu.respawn(Vector3(6.0, 7.5, 0))
+			_test_flags["respawn_platform"] = cpu.respawn_platform_timer > 0.0
+			# Jefe final tras el último nivel del arcade.
+			game_mode = "arcade"
+			start_arcade("banana")
+			arcade_level = arcade_order.size() - 1
+			_start_arcade_level()
+			cpu.lives = 1
+			cpu.position = Vector3(BLAST_RADIUS + 2.0, 2.0, 0)
+			_test_flags["phase"] = 1
+			_test_time = 0.0
+		1:
+			if state == "over" and _over_action == "boss_level":
+				_on_over_primary()
+				_test_flags["boss"] = _boss_level and cpu.lives == 5 \
+						and cpu.display_name == "Super Papita Dorado" and state == "fight"
+				_test_flags["phase"] = 99
+			elif _test_time > 2.5:
+				_test_flags["phase"] = 99
+		_:
+			print("SMASH64_TEST countdown_free=", _test_flags.get("countdown_free"),
+					" bat=", _test_flags.get("bat_pickup"), "/", _test_flags.get("bat_hit"),
+					" bomb=", _test_flags.get("bomb_pickup"), "/", _test_flags.get("bomb_boom"),
+					" heart=", _test_flags.get("heart"), " star=", _test_flags.get("star"),
+					" crate=", _test_flags.get("crate_drop"),
+					" jab=", _test_flags.get("jab_combo"),
+					" cannon=", _test_flags.get("cannon"),
+					" steam=", _test_flags.get("steam"),
+					" ghost=", _test_flags.get("ghost"), "/", _test_flags.get("ghost_moves"),
+					" sombrero=", _test_flags.get("sombrero"), "/", _test_flags.get("sombrero_moves"),
+					" barrel=", _test_flags.get("rolling_barrel"),
+					" respawn_plat=", _test_flags.get("respawn_platform"),
+					" boss=", _test_flags.get("boss"))
 			get_tree().quit()

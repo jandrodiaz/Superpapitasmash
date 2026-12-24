@@ -4,7 +4,7 @@ extends Node3D
 ## de un solo sentido) para que el control estilo Smash sea predecible.
 
 const GRAVITY := 32.0
-const MOVE_SPEED := 7.5
+const MOVE_SPEED := 8.4 # carrera tipo Smash 64
 const JUMP_VEL := 13.5
 const DOUBLE_JUMP_VEL := 12.0
 const MAX_FALL := 22.0
@@ -99,6 +99,22 @@ var _grab_cooldown := 0.0
 var _drop_timer := 0.0
 var _drop_top := -999.0
 var ledge_timer := 0.0
+# --- Smash 64: objetos llevables, estrella, tech, reaparición ---
+var held_item := "" # "", "bat" (porra de pan) o "bomb"
+var held_uses := 0
+var star_timer := 0.0
+var respawn_platform_timer := 0.0
+var _tech_buffer := 0.0
+var _grab_age := 0.0
+var _pummel_cd := 0.0
+var is_boss := false
+var _jab_stage := 0
+var _jab_window := 0.0
+var _land_lag := 0.0
+var _jump_held_prev := false
+var _can_jump_cut := false
+var _fast_falling := false
+var _name_label: Label3D
 var _ledge_used := false
 var _ledge_point := Vector3.ZERO
 var _ledge_center := Vector3.ZERO
@@ -151,6 +167,8 @@ func setup(p_char_id: String, p_platforms: Array, p_game: Node) -> void:
 		display_name = "Fabio la Faba"
 		accent = Color(0.55, 0.85, 0.35)
 	_build_model()
+	# Proporción Smash 64: luchadores grandes frente a la plataforma.
+	model.scale = Vector3.ONE * 1.28
 	_build_name_label()
 
 
@@ -179,6 +197,10 @@ func reset_for_match(spawn: Vector3, p_facing: int) -> void:
 	visible = true
 	jumps_left = 2
 	on_ground = false
+	held_item = ""
+	held_uses = 0
+	star_timer = 0.0
+	respawn_platform_timer = 0.0
 	_reset_smash_state(true)
 
 
@@ -213,7 +235,13 @@ func respawn(spawn: Vector3) -> void:
 	percent = 0.0
 	velocity = Vector3.ZERO
 	hitstun = 0.0
-	invuln = 2.0
+	invuln = 2.6
+	held_item = ""
+	held_uses = 0
+	star_timer = 0.0
+	# Plataforma flotante descendente estilo Smash: baja despacio y
+	# puedes saltar/moverte para bajar cuando quieras.
+	respawn_platform_timer = 2.4
 	respawn_timer = 0.0
 	jumps_left = 2
 	on_ground = false
@@ -239,6 +267,8 @@ func step(delta: float, move_dir: Vector3, jump_pressed: bool,
 	var grab_pressed: bool = extra.get("grab_pressed", false)
 	var special_up: bool = extra.get("special_up", false)
 	var drop_through: bool = extra.get("drop_through", false)
+	var jump_held: bool = extra.get("jump_held", jump_pressed)
+	var fast_fall: bool = extra.get("fast_fall", false)
 	_buf_jump = maxf(0.0, _buf_jump - delta)
 	_buf_attack = maxf(0.0, _buf_attack - delta)
 	_buf_special = maxf(0.0, _buf_special - delta)
@@ -265,6 +295,24 @@ func step(delta: float, move_dir: Vector3, jump_pressed: bool,
 	_grab_cooldown = maxf(0.0, _grab_cooldown - delta)
 	_drop_timer = maxf(0.0, _drop_timer - delta)
 	recovery_timer = maxf(0.0, recovery_timer - delta)
+	_tech_buffer = maxf(0.0, _tech_buffer - delta)
+	_pummel_cd = maxf(0.0, _pummel_cd - delta)
+	_jab_window = maxf(0.0, _jab_window - delta)
+	if _jab_window <= 0.0:
+		_jab_stage = 0
+	_land_lag = maxf(0.0, _land_lag - delta)
+	# Salto corto: soltar SALTO pronto recorta la subida (Smash 64).
+	if _can_jump_cut and _jump_held_prev and not jump_held and velocity.y > 6.0:
+		velocity.y *= 0.45
+		_can_jump_cut = false
+	_jump_held_prev = jump_held
+	_fast_falling = fast_fall and not on_ground and velocity.y < 1.0 and hitstun <= 0.0
+	if star_timer > 0.0:
+		star_timer = maxf(0.0, star_timer - delta)
+		invuln = maxf(invuln, 0.12)
+		if game != null and game.has_method("spawn_charge_spark") and randf() < 0.5:
+			game.spawn_charge_spark(position + Vector3(0, 1.2, 0),
+					Color(1.0, 0.9, 0.3), 0.8)
 	if shield_broken_timer > 0.0:
 		shield_broken_timer = maxf(0.0, shield_broken_timer - delta)
 		if shield_broken_timer <= 0.0:
@@ -281,6 +329,24 @@ func step(delta: float, move_dir: Vector3, jump_pressed: bool,
 	velocity.z = 0.0
 	if absf(move_dir.x) > 1.0:
 		move_dir.x = signf(move_dir.x)
+
+	# Tech: escudo justo antes de tocar suelo golpeado = levantarse rápido.
+	if shield_pressed and hitstun > 0.0 and not on_ground:
+		_tech_buffer = 0.28
+	# Plataforma de reaparición: desciende; cualquier acción te baja.
+	if respawn_platform_timer > 0.0:
+		respawn_platform_timer -= delta
+		invuln = maxf(invuln, 0.15)
+		if jump_pressed or attack_pressed or special_pressed \
+				or absf(move_dir.x) > 0.45 or respawn_platform_timer <= 0.0:
+			respawn_platform_timer = 0.0
+			velocity.y = 2.0 if jump_pressed else 0.0
+			jumps_left = 1 if jump_pressed else 2
+		else:
+			position.y = maxf(position.y - delta * 1.15, 5.4)
+			velocity = Vector3.ZERO
+			_animate(delta, Vector3.ZERO)
+			return
 
 	# Agarrado: forcejea con cualquier botón; a % bajo se suelta antes.
 	if grabbed_by != null and is_instance_valid(grabbed_by):
@@ -345,19 +411,29 @@ func step(delta: float, move_dir: Vector3, jump_pressed: bool,
 	# tiempo lo lanza en la dirección del joystick.
 	if grabbing != null and is_instance_valid(grabbing):
 		grab_timer -= delta
+		_grab_age += delta
 		grabbing.position = position + facing_dir * 1.25
 		grabbing.position.y = position.y
 		velocity.x = move_toward(velocity.x, 0.0, 60.0 * delta)
 		velocity.z = move_toward(velocity.z, 0.0, 60.0 * delta)
-		if move_dir.length() > 0.35:
-			facing_dir = move_dir.normalized()
-		if attack_pressed or special_pressed or grab_timer <= 0.0:
+		# Pummel: GOLPE agarrando pega flojito sin soltar (Smash 64).
+		if attack_pressed and _pummel_cd <= 0.0:
+			_pummel_cd = 0.3
+			_attack_anim = 0.24
+			grabbing.percent += 3.0
+			grab_timer = minf(grab_timer + 0.12, 2.0)
+			if game != null and game.has_method("spawn_hit_spark"):
+				game.spawn_hit_spark(grabbing.position + Vector3(0, 1.2, 0), accent)
+		# Lanzamiento: dirección fuerte tras un instante (adelante o
+		# hacia atrás, el de atrás pega más), ESPECIAL o fin del tiempo.
+		elif special_pressed or grab_timer <= 0.0 \
+				or (_grab_age > 0.38 and absf(move_dir.x) > 0.55):
 			_throw_grabbed(move_dir)
 	elif grabbing != null:
 		grabbing = null
 
 	var stunned := hitstun > 0.0 or shield_broken_timer > 0.0
-	var controlled := not stunned and _roll_timer <= 0.0 and grabbing == null
+	var controlled := not stunned and _roll_timer <= 0.0 and grabbing == null and _land_lag <= 0.0
 
 	# Escudo / esquiva-rodada (escudo + dirección) y air dodge.
 	# El agarre sale desde el escudo (escudo+golpe), como en Smash.
@@ -423,10 +499,13 @@ func step(delta: float, move_dir: Vector3, jump_pressed: bool,
 			jumps_left = 1
 		elif _buf_jump > 0.0 and jumps_left > 0:
 			_buf_jump = 0.0
+			_can_jump_cut = on_ground
 			velocity.y = JUMP_VEL if on_ground else DOUBLE_JUMP_VEL
 			jumps_left -= 1
 			on_ground = false
 			_jump_stretch = 0.18
+			if game != null and game.has_method("play_sfx"):
+				game.play_sfx("jump")
 			_squash = 0.0
 		if _buf_attack > 0.0 and attack_cooldown <= 0.0 and _pending == "" \
 				and grabbing == null:
@@ -462,7 +541,8 @@ func step(delta: float, move_dir: Vector3, jump_pressed: bool,
 
 	var fall_speed := velocity.y
 	var prev_radial := Vector2(position.x, position.z).length()
-	velocity.y = maxf(velocity.y - GRAVITY * delta, -MAX_FALL)
+	velocity.y = maxf(velocity.y - GRAVITY * (2.1 if _fast_falling else 1.0) * delta,
+			-31.0 if _fast_falling else -MAX_FALL)
 	var prev_y := position.y
 	position += velocity * delta
 	position.z = 0.0
@@ -526,7 +606,20 @@ func step(delta: float, move_dir: Vector3, jump_pressed: bool,
 					landed = true
 					break
 	if landed:
-		if hitstun > 0.0 and percent >= 70.0 and fall_speed < -9.0 and not _bounce_done:
+		if hitstun > 0.0 and _tech_buffer > 0.0:
+			# Tech logrado: sin rebote, te levantas al instante.
+			_tech_buffer = 0.0
+			hitstun = 0.0
+			invuln = maxf(invuln, 0.3)
+			on_ground = true
+			jumps_left = 2
+			recovery_used = false
+			velocity.x *= 0.25
+			if game != null and game.has_method("spawn_dust"):
+				game.spawn_dust(position, 1.2)
+				if game.has_method("show_banner_text"):
+					game.show_banner_text("¡TECH!", 0.55)
+		elif hitstun > 0.0 and percent >= 70.0 and fall_speed < -9.0 and not _bounce_done:
 			_bounce_done = true
 			velocity.y = clampf(-fall_speed * 0.42, 4.0, 9.0)
 			velocity.x *= 0.72
@@ -536,6 +629,9 @@ func step(delta: float, move_dir: Vector3, jump_pressed: bool,
 			if game != null and game.has_method("spawn_dust"):
 				game.spawn_dust(position, 1.6)
 		else:
+			# Pausa de aterrizaje leve; más si caes atacando en el aire.
+			if not _was_ground and fall_speed < -4.0:
+				_land_lag = 0.17 if (_attack_anim > 0.0 and _attack_kind == "aerial") else 0.09
 			on_ground = true
 			jumps_left = 2
 			recovery_used = false
@@ -589,7 +685,7 @@ func _try_attack(opponent: Node3D, damage := -1.0, knock := -1.0, reach := -1.0,
 		return
 	_attack_kind = kind
 	_attack_dur = 0.42 if kind == "kick" else 0.34
-	attack_cooldown = 0.46 if kind == "kick" else 0.38
+	attack_cooldown = 0.46 if kind == "kick" else 0.32
 	_attack_anim = _attack_dur
 	_windup = 0.08
 	_pending = "attack"
@@ -600,9 +696,17 @@ func _try_attack(opponent: Node3D, damage := -1.0, knock := -1.0, reach := -1.0,
 
 
 func _release_attack(opponent: Node3D, amt: float) -> void:
-	# Toque corto = golpe normal; mantener = smash cargado.
+	# Toque corto = jab en combo de 3 puñetazos; mantener = smash cargado.
 	if amt <= 0.02:
-		_try_attack(opponent)
+		_jab_stage = _jab_stage + 1 if _jab_window > 0.0 else 1
+		if _jab_stage > 3:
+			_jab_stage = 1
+		_jab_window = 0.55
+		var dmg: float = [4.0, 5.0, 7.5][_jab_stage - 1]
+		var knk: float = [0.72, 0.82, 1.18][_jab_stage - 1]
+		_try_attack(opponent, dmg, knk, 2.15,
+				"punch" if _jab_stage % 2 == 1 else "punch2")
+		attack_cooldown = 0.24 if _jab_stage < 3 else 0.4
 	else:
 		var base_dmg := 8.0 if char_id == "papita" else 7.0
 		# Smash cargado = patada fuerte con la pierna extendida.
@@ -643,6 +747,8 @@ func _break_shield() -> void:
 		game.spawn_hit_spark(position + Vector3(0, 1.3, 0), Color(0.6, 0.85, 1.0))
 	if game != null and game.has_method("show_banner_text"):
 		game.show_banner_text("¡ESCUDO ROTO!", 0.9)
+	if game != null and game.has_method("play_sfx"):
+		game.play_sfx("shield_break")
 
 
 func _try_grab(opponent: Node3D) -> void:
@@ -663,6 +769,7 @@ func _try_grab(opponent: Node3D) -> void:
 		return
 	facing_dir = dir3
 	grabbing = opponent
+	_grab_age = 0.0
 	opponent.grabbed_by = self
 	grab_timer = clampf(0.75 + opponent.percent * 0.011, 0.75, 2.0)
 	opponent.grab_timer = grab_timer
@@ -680,11 +787,14 @@ func _throw_grabbed(move_dir: Vector3) -> void:
 	var victim := grabbing
 	grabbing = null
 	victim.grabbed_by = null
-	var dir3 := move_dir.normalized() if move_dir.length() > 0.35 else facing_dir
+	var back := absf(move_dir.x) > 0.35 and signf(move_dir.x) != signf(facing_dir.x)
+	var dir3 := Vector3(signf(move_dir.x), 0, 0) if absf(move_dir.x) > 0.35 else facing_dir
 	facing_dir = dir3
+	facing = 1 if dir3.x >= 0.0 else -1
 	_attack_anim = 0.36
 	attack_cooldown = maxf(attack_cooldown, 0.35)
-	victim.take_hit(8.0, dir3, 1.18, self)
+	# El lanzamiento hacia atrás es el fuerte, como en Smash 64.
+	victim.take_hit(10.0 if back else 8.0, dir3, 1.38 if back else 1.18, self)
 
 
 func _try_recovery(move_dir: Vector3) -> void:
@@ -810,7 +920,7 @@ func take_hit(damage: float, dir: Vector3, knock_scale: float,
 	velocity.x = d.x * kb
 	velocity.z = d.z * kb
 	velocity.y = (2.5 + percent * 0.042) * knock_scale
-	hitstun = minf(0.22 + percent * 0.0045, 0.85)
+	hitstun = minf(0.34 + percent * 0.0038, 0.85) # a % bajo enlaza combos
 	_roll_timer = 0.0
 	_windup = 0.0
 	_charging = false
@@ -962,15 +1072,19 @@ func _animate(delta: float, move_dir: Vector3) -> void:
 	var arm_r_rot := swing
 	var arm_l_rot := -swing
 	arm_r.position.z = 0.02
-	if _attack_anim > 0.0 and _attack_kind == "punch":
+	if _attack_anim > 0.0 and _attack_kind in ["punch", "punch2"]:
 		if _windup > 0.0:
 			arm_r_rot = 0.95 # anticipación: brazo atrás
 		else:
 			var t := clampf(1.0 - _attack_anim / _attack_dur, 0.0, 1.0)
 			var ext2 := sin(t * PI)
-			arm_r_rot = -1.62 * ext2 # puñetazo: brazo extendido hacia el rival
-			arm_r.position.z = 0.02 + ext2 * 0.42
-			arm_l_rot = 0.55 * ext2
+			if _attack_kind == "punch2":
+				arm_l_rot = -1.62 * ext2 # segundo puñetazo, con el otro brazo
+				arm_r_rot = 0.55 * ext2
+			else:
+				arm_r_rot = -1.62 * ext2 # puñetazo: brazo extendido hacia el rival
+				arm_r.position.z = 0.02 + ext2 * 0.42
+				arm_l_rot = 0.55 * ext2
 	if _special_anim > 0.0 and _roll_timer <= 0.0:
 		if _windup > 0.0:
 			arm_r_rot = 1.1
@@ -1115,15 +1229,33 @@ func _torus(inner: float, outer: float) -> TorusMesh:
 
 func _build_name_label() -> void:
 	var label := Label3D.new()
+	_name_label = label
 	label.text = display_name
 	label.font_size = 72
 	label.pixel_size = 0.0085
-	label.position = Vector3(0.0, 3.94 if char_id == "papita" else 2.55, 0.0)
+	label.position = Vector3(0.0, 5.0 if char_id == "papita" else 3.35, 0.0)
 	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	label.modulate = Color.WHITE
 	label.outline_size = 14
 	label.outline_modulate = Color(0.08, 0.08, 0.2, 0.9)
 	add_child(label)
+
+
+func set_golden_boss() -> void:
+	# Jefe final original: versión gigante y dorada (sin assets externos).
+	is_boss = true
+	display_name = "Super Papita Dorado"
+	if _name_label != null:
+		_name_label.text = display_name
+		_name_label.modulate = Color(1.0, 0.85, 0.3)
+	accent = Color(1.0, 0.78, 0.2)
+	if model != null:
+		model.scale = Vector3.ONE * 1.82
+	for color in _mat_cache.keys():
+		var m: ShaderMaterial = _mat_cache[color]
+		m.set_shader_parameter("albedo", (color as Color).lerp(Color(0.98, 0.76, 0.22), 0.62))
+		m.set_shader_parameter("rim_color", Color(1.0, 0.85, 0.3))
+		m.set_shader_parameter("rim_strength", 0.85)
 
 
 func _build_model() -> void:

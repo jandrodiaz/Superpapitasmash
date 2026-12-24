@@ -14,7 +14,8 @@ Elige tu luchador y vence a los demás en orden, **cada uno en su sitio**:
 Superbanana en **Jungle Japes**, Fabio la Faba en **la cazuela de fabada**,
 Mexican Bros en **la taquería**, Sidra Man en **el llagar de sidra** y
 Super Papita en **la mansión**. La IA se vuelve más difícil en cada nivel;
-al perder puedes reintentar el nivel y al ganarlos todos eres campeón.
+al perder puedes reintentar el nivel, y tras el último espera el **jefe
+final: Super Papita Dorado** gigante, con 5 vidas, en la mansión.
 También hay **combate suelto** contra un rival al azar en su escenario.
 
 ## Cómo se juega
@@ -123,3 +124,37 @@ géiser de sidra escanciada (Sidra Man). El HUD avisa con «FINAL!» y aura dora
   materiales compartidos por color, decorado reducido y de baja poligonación,
   partículas a la mitad y render 3D al 85%. Modo de medición:
   `-- --smash-bench` imprime FPS, draw calls y primitivas.
+
+
+## Inspiración Smash 64 (todo original)
+
+Sin assets, código, música ni gráficos de ninguna ROM: solo ideas de
+diseño genéricas del género, con personajes y escenarios propios.
+
+- **Proporción y cámara:** luchadores grandes frente a la plataforma y
+  encuadre lateral cercano estilo Smash 64; fondos amplios y coloridos
+  con capas de siluetas en profundidad, baratas de dibujar.
+- **Física:** carrera rápida, salto corto soltando SALTO pronto y salto
+  largo manteniendo, doble salto, caída rápida con joystick abajo y
+  pequeña pausa al aterrizar (más si caes atacando en el aire).
+- **Ataques:** jab en combo de 3 puñetazos que enlaza a % bajo, smash
+  cargado con pausa, aéreo con lag de aterrizaje, agarre con pummel
+  (GOLPE agarrando) y lanzamiento adelante/atrás con dirección (el de
+  atrás pega más), escudo que se rompe aturdiendo, esquiva y **tech**
+  (ESCUDO justo antes de tocar suelo golpeado).
+- **Objetos que caen con su nombre flotante:** bola Smash, **porra de
+  pan** fortísima de 3 usos, **bomba** redonda que se lanza con GOLPE y
+  explota (también a quien la lanzó), **estrella** de invencibilidad,
+  **corazón** que cura 50%, **caja** que se rompe y suelta un objeto y
+  manzana. Se cogen tocándolos.
+- **Combate:** pantalla de versus con nombres, cuenta atrás 3-2-1
+  ¡A LUCHAR!, anuncio ¡K.O.! y reaparición en plataforma flotante
+  descendente con invulnerabilidad breve.
+- **Peligros por escenario:** fantasma que empuja en la mansión,
+  barriles cañón laterales en Jungle Japes que te disparan de vuelta,
+  vapor que eleva sobre la cazuela, plataforma sombrero móvil y viento
+  de arena en la taquería, y barril rodante en el llagar.
+- **Sonido sintetizado por código** (osciladores y ruido, sin archivos):
+  golpes, salto, escudo, KO, cuenta atrás, objetos, Final Smash y una
+  musiquita de fondo original en bucle. Arranca tras el primer toque
+  (regla del navegador) y tiene botón **Sonido: ON/OFF**.
