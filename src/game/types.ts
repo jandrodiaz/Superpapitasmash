@@ -1,6 +1,7 @@
 import type * as THREE from 'three';
 
 export type CharId = 'banana' | 'faba' | 'mexican' | 'sidra' | 'papita';
+export type StageId = CharId | 'colinas';
 export type GameMode = 'arcade' | 'single' | 'demo';
 export type GameState = 'menu' | 'fight' | 'over';
 export type DemoEvent = 'jab' | 'smash' | 'special' | 'recovery' | 'shield' | 'grab' | 'final';
@@ -16,7 +17,7 @@ export interface DemoHudState {
   finished: boolean;
 }
 export type ItemKind = 'smash_ball' | 'apple' | 'bat' | 'bomb' | 'star' | 'heart' | 'crate';
-export type OverAction = 'rematch' | 'next_level' | 'boss_level' | 'retry_level' | 'arcade_again';
+export type OverAction = 'rematch' | 'next_level' | 'boss_level' | 'extra_level' | 'retry_level' | 'arcade_again';
 
 export const CHAR_ORDER: CharId[] = ['banana', 'faba', 'mexican', 'sidra', 'papita'];
 
@@ -36,12 +37,13 @@ export const CHAR_ACCENTS: Record<CharId, number> = {
   papita: 0x24269e,
 };
 
-export const STAGE_NAMES: Record<CharId, string> = {
+export const STAGE_NAMES: Record<StageId, string> = {
   banana: 'Jungle Japes',
   faba: 'la cazuela de fabada',
   mexican: 'la taquería',
   sidra: 'el llagar de sidra',
   papita: 'la mansión',
+  colinas: 'Colinas de la Patrulla',
 };
 
 export const ITEM_NAMES: Record<ItemKind, string> = {
@@ -126,6 +128,7 @@ export interface GameSnapshot {
   player: FighterHudState | null;
   cpu: FighterHudState | null;
   demo: DemoHudState | null;
+  colinasUnlocked: boolean;
 }
 
 export interface GameHost {

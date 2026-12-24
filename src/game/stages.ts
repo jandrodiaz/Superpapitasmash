@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { CharId, Platform } from './types';
+import type { Platform, StageId } from './types';
 import { createLabelSprite, createNoiseTexture } from './textures';
 
 export interface AnimatedRef {
@@ -11,6 +11,17 @@ export interface AnimatedRef {
   phase: number;
   speed: number;
   amp: number;
+}
+
+export interface QuestionBlockRef {
+  node: THREE.Group;
+  boxMesh: THREE.Mesh;
+  baseY: number;
+  bump: number;
+  used: boolean;
+  cooldown: number;
+  matActive: THREE.MeshStandardMaterial;
+  matUsed: THREE.MeshStandardMaterial;
 }
 
 export interface StageObjects {
@@ -30,6 +41,11 @@ export interface StageObjects {
   floatingMotes: AnimatedRef[];
   banners: AnimatedRef[];
   sunbeams: THREE.Mesh[];
+  questionBlocks: QuestionBlockRef[];
+  plantNode: THREE.Group | null;
+  plantJawUpper: THREE.Mesh | null;
+  plantJawLower: THREE.Mesh | null;
+  plantBaseY: number;
 }
 
 function makeSeeded(seed: number): () => number {
@@ -58,7 +74,81 @@ function createSkyDome(topHex: number, midHex: number, bottomHex: number): THREE
   return new THREE.Mesh(geo, mat);
 }
 
-export function buildStage(stageId: CharId, basePlatforms: Platform[]): StageObjects {
+function createPatrolQuestionTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+  // Warm golden rounded block fill
+  const g = ctx.createLinearGradient(0, 0, 0, size);
+  g.addColorStop(0, '#ffe44d');
+  g.addColorStop(1, '#f2a516');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, size, size);
+  // Crisp inner bevel frame
+  ctx.strokeStyle = '#9c5608';
+  ctx.lineWidth = 10;
+  ctx.strokeRect(5, 5, size - 10, size - 10);
+  ctx.strokeStyle = '#fff3a1';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(13, 13, size - 26, size - 26);
+  // Original Patrol corner rivets (diamond bolts)
+  ctx.fillStyle = '#804100';
+  for (const [rx, ry] of [
+    [22, 22],
+    [size - 22, 22],
+    [22, size - 22],
+    [size - 22, size - 22],
+  ]) {
+    ctx.beginPath();
+    ctx.arc(rx, ry, 5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // Bold playful ? emblem
+  ctx.font = '900 78px system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#6e3400';
+  ctx.fillText('?', size / 2 + 4, size / 2 + 7);
+  ctx.fillStyle = '#fffdf0';
+  ctx.fillText('?', size / 2, size / 2 + 3);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createPatrolBrickTexture(): THREE.CanvasTexture {
+  const w = 128;
+  const h = 128;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#f2dec2';
+  ctx.fillRect(0, 0, w, h);
+  const brickCols = ['#c85f32', '#d46c3c', '#b8542a', '#de7844'];
+  const rows = 4;
+  const rh = h / rows;
+  for (let r = 0; r < rows; r++) {
+    const offset = r % 2 === 0 ? 0 : w / 4;
+    for (let col = -1; col < 3; col++) {
+      ctx.fillStyle = brickCols[(r * 3 + col + 4) % brickCols.length];
+      const bx = col * (w / 2) + offset + 3;
+      const by = r * rh + 3;
+      ctx.fillRect(bx, by, w / 2 - 6, rh - 6);
+      ctx.fillStyle = 'rgba(255,240,210,0.22)';
+      ctx.fillRect(bx, by, w / 2 - 6, 5);
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+export function buildStage(stageId: StageId, basePlatforms: Platform[]): StageObjects {
   const root = new THREE.Group();
   const clouds: THREE.Group[] = [];
   const riverStrips: THREE.Mesh[] = [];
@@ -70,30 +160,38 @@ export function buildStage(stageId: CharId, basePlatforms: Platform[]): StageObj
   const floatingMotes: AnimatedRef[] = [];
   const banners: AnimatedRef[] = [];
   const sunbeams: THREE.Mesh[] = [];
+  const questionBlocks: QuestionBlockRef[] = [];
   let ghostNode: THREE.Group | null = null;
   let sombreroNode: THREE.Group | null = null;
   let dynamicPlatform: Platform | null = null;
+  let plantNode: THREE.Group | null = null;
+  let plantJawUpper: THREE.Mesh | null = null;
+  let plantJawLower: THREE.Mesh | null = null;
+  let plantBaseY = 0;
 
-  const skyGradients: Record<CharId, [number, number, number]> = {
+  const skyGradients: Record<StageId, [number, number, number]> = {
     banana: [0x2f8be6, 0x73c4f7, 0xdff5ff],
     papita: [0x120a2c, 0x2f1d59, 0x5c367d],
     faba: [0xc48b58, 0xeccca0, 0xfaefd9],
     mexican: [0x4c4da3, 0xe87b4a, 0xffd07a],
     sidra: [0x3b7d70, 0x8bc2a4, 0xdff0d8],
+    colinas: [0x2284f5, 0x61c2ff, 0xdff5ff],
   };
-  const skyColors: Record<CharId, number> = {
+  const skyColors: Record<StageId, number> = {
     banana: 0x73bff2,
     papita: 0x2b1e4d,
     faba: 0xf2dfc2,
     mexican: 0xeb8d54,
     sidra: 0x8ec2a8,
+    colinas: 0x5ec0ff,
   };
-  const fogColors: Record<CharId, number> = {
+  const fogColors: Record<StageId, number> = {
     banana: 0xaadfff,
     papita: 0x352261,
     faba: 0xf5e2c4,
     mexican: 0xf5b178,
     sidra: 0xbadec9,
+    colinas: 0xaee3ff,
   };
 
   const [topSky, midSky, botSky] = skyGradients[stageId];
@@ -504,8 +602,8 @@ export function buildStage(stageId: CharId, basePlatforms: Platform[]): StageObj
       lbl.position.set(side * 15.6, -1.7, 0);
       root.add(lbl);
     }
-  } else {
-    const themes: Record<Exclude<CharId, 'banana'>, { top: number; side: number; center: number; plat: number; wall: number }> = {
+  } else if (stageId !== 'colinas') {
+    const themes: Record<Exclude<StageId, 'banana' | 'colinas'>, { top: number; side: number; center: number; plat: number; wall: number }> = {
       papita: { top: 0x6b4d8c, side: 0x4d336b, center: 0xb81f2e, plat: 0x805733, wall: 0x3d2961 },
       faba: { top: 0xd99e66, side: 0x9e6642, center: 0x40404d, plat: 0x8c613d, wall: 0xebd9b8 },
       mexican: { top: 0xf0c273, side: 0xcc9452, center: 0x9e6b3d, plat: 0xb37a47, wall: 0xeb925b },
@@ -860,28 +958,315 @@ export function buildStage(stageId: CharId, basePlatforms: Platform[]): StageObj
         addSphere(root, 0.24, [side2 * (5 + (i % 4) * 1.7), 0.22, 3.4 - (i % 3)], 0xd92e26);
       }
     }
+  } else {
+    if (stageId === 'colinas') {
+      // Clear default base platform visuals built for non-banana stages — we'll add our own vibrant ground right here!
+      const brickTex = createPatrolBrickTexture();
+      const brickBridgeTex = brickTex.clone();
+      brickBridgeTex.needsUpdate = true;
+      brickBridgeTex.repeat.set(3, 1);
+      const qTex = createPatrolQuestionTexture();
+      const grassTex = createNoiseTexture(0x36c73c, 0x219929, 0x75f056, 0.08, 33, 4);
+      const dirtTex = createNoiseTexture(0xc2773a, 0x8c4f20, 0xe09b58, 0.06, 44, 4);
+      const grassMat = new THREE.MeshStandardMaterial({ map: grassTex, roughness: 0.72 });
+      const dirtMat = new THREE.MeshStandardMaterial({ map: dirtTex, roughness: 0.85 });
+      const brickMat = new THREE.MeshStandardMaterial({ map: brickTex, roughness: 0.78 });
+      const brickBridgeMat = new THREE.MeshStandardMaterial({ map: brickBridgeTex, roughness: 0.78 });
+      const pipeMat = new THREE.MeshStandardMaterial({ color: 0x22b83e, roughness: 0.28, metalness: 0.12 });
+      const pipeRimMat = new THREE.MeshStandardMaterial({ color: 0x35d64e, roughness: 0.24, metalness: 0.15 });
+      const pipeDarkMat = new THREE.MeshBasicMaterial({ color: 0x0d3615 });
+
+      addSunbeam([11, 11, -11], 0.42, 0xfff6c7, 0.085, 3.4, 28);
+      addSunbeam([-6, 12, -13], 0.36, 0xffffff, 0.055, 2.6, 26);
+      addMotes(0xffe966, 26, 36, 1.0, 10.5, -9, 3, 909);
+
+      // Main lush grass banks & brick under-layers covering left (-7.5), center bridge (0), and right (+7.5)
+      for (const side of [-1, 1]) {
+        const bx = side * 7.5;
+        // Dirt + brick foundation
+        const earth = addCyl(root, 6.2, 4.9, 3.4, [bx, -1.9, 0], 0xc2773a, [0, 0, 0], 20, dirtMat);
+        earth.scale.set(1, 1, 0.78);
+        const course = addCyl(root, 6.28, 6.15, 0.55, [bx, -0.58, 0], 0xc85f32, [0, 0, 0], 20, brickMat);
+        course.scale.set(1, 1, 0.78);
+        // Vibrant rounded grass top
+        const cap = addCyl(root, 6.32, 6.12, 0.42, [bx, -0.21, 0], 0x36c73c, [0, 0, 0], 20, grassMat);
+        cap.scale.set(1, 1, 0.78);
+        const rim = new THREE.Mesh(new THREE.TorusGeometry(6.2, 0.14, 6, 32), mat(0x9cff66, 0.6));
+        rim.position.set(bx, -0.02, 0);
+        rim.rotation.x = Math.PI / 2;
+        rim.scale.set(1, 0.78, 1);
+        root.add(rim);
+      }
+
+      // Solid central brick bridge (easy recovery, hard to fall!)
+      addBox(root, [7.4, 0.85, 5.2], [0, -0.67, 0], 0xd46c3c, [0, 0, 0], brickBridgeMat);
+      addBox(root, [7.5, 0.2, 5.4], [0, -0.22, 0], 0x52db48, [0, 0, 0], grassMat);
+      // Decorative bridge side pillars
+      for (const px of [-3.3, 3.3]) {
+        addBox(root, [0.55, 1.35, 5.5], [px, -0.82, 0], 0xf0d8b2);
+      }
+
+      // Tiny bright grass tufts & rounded cheerful flowers along the edges
+      const fRng = makeSeeded(4242);
+      const fCols = [0xff5c8a, 0xffe44d, 0xffffff, 0x62d6ff];
+      for (let i = 0; i < 20; i++) {
+        const side2 = i % 2 === 0 ? -1 : 1;
+        const fx = side2 * (3.8 + fRng() * 8.2);
+        const fz = (i % 3 === 0 ? 1 : -1) * (2.6 + fRng() * 1.4);
+        addSphere(root, 0.16, [fx, 0.08, fz], fCols[i % fCols.length]);
+        addCyl(root, 0.02, 0.06, 0.26, [fx + 0.2, 0.13, fz - 0.15], 0x29b02e, [0, 0, (fRng() - 0.5) * 0.4], 5);
+      }
+
+      // Rounded Green Hills with happy eyes in layered background
+      const hillData: Array<{ x: number; y: number; z: number; rx: number; ry: number; col: number }> = [
+        { x: -13.5, y: -2.0, z: -15.5, rx: 5.8, ry: 6.2, col: 0x35b842 },
+        { x: -4.8, y: -2.2, z: -18.5, rx: 6.8, ry: 7.4, col: 0x2aa33b },
+        { x: 6.2, y: -2.0, z: -17.0, rx: 5.5, ry: 6.6, col: 0x38c247 },
+        { x: 15.2, y: -2.1, z: -15.0, rx: 6.4, ry: 5.9, col: 0x2db03c },
+        { x: -9.8, y: -2.0, z: -11.5, rx: 3.1, ry: 3.4, col: 0x52d64b },
+        { x: 10.6, y: -2.0, z: -11.8, rx: 3.3, ry: 3.6, col: 0x4cd147 },
+      ];
+      const scleraMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+      const pupilMat = new THREE.MeshBasicMaterial({ color: 0x16241a });
+      for (const h of hillData) {
+        const hg = new THREE.Group();
+        hg.position.set(h.x, h.y, h.z);
+        root.add(hg);
+        addSphere(hg, 1, [0, h.ry * 0.28, 0], h.col, [h.rx, h.ry, h.rx * 0.65]);
+        // Subtle lighter hill spots
+        addSphere(hg, 0.26, [-h.rx * 0.45, h.ry * 0.45, h.rx * 0.56], 0x7ef266, [1.2, 1.0, 0.3]);
+        addSphere(hg, 0.2, [h.rx * 0.52, h.ry * 0.22, h.rx * 0.56], 0x7ef266, [1.1, 1.2, 0.3]);
+        // Friendly oval eyes
+        const eyeY = h.ry * 0.52;
+        const eyeZ = h.rx * 0.6;
+        for (const ex of [-h.rx * 0.16, h.rx * 0.16]) {
+          addSphere(hg, 0.36, [ex, eyeY, eyeZ], 0xffffff, [0.72, 1.28, 0.35], scleraMat);
+          addSphere(hg, 0.2, [ex, eyeY - 0.04, eyeZ + 0.12], 0x16241a, [0.68, 1.2, 0.3], pupilMat);
+          addSphere(hg, 0.07, [ex + 0.06, eyeY + 0.14, eyeZ + 0.18], 0xffffff, [1, 1, 0.4], scleraMat);
+        }
+      }
+
+      // Layered smiling fluffy clouds
+      const cRng = makeSeeded(6161);
+      for (let i = 0; i < 7; i++) {
+        const cloud = new THREE.Group();
+        cloud.position.set(-22 + i * 7.6 + (cRng() - 0.5) * 2.5, 9.2 + (i % 3) * 1.9, -15 - (i % 2) * 5);
+        root.add(cloud);
+        clouds.push(cloud);
+        addSphere(cloud, 1.25, [0, 0.2, 0], 0xffffff, [1.3, 0.85, 0.72], scleraMat);
+        addSphere(cloud, 0.95, [-1.2, -0.08, 0], 0xffffff, [1.15, 0.75, 0.7], scleraMat);
+        addSphere(cloud, 0.95, [1.2, -0.08, 0], 0xffffff, [1.15, 0.75, 0.7], scleraMat);
+        // Cute eyes & rosy cheeks
+        for (const ex of [-0.36, 0.36]) {
+          addSphere(cloud, 0.13, [ex, 0.22, 0.82], 0x1f2e4d, [0.8, 1.25, 0.3], pupilMat);
+          addSphere(cloud, 0.14, [ex * 1.65, -0.02, 0.78], 0xff9ec2, [1.1, 0.65, 0.2], new THREE.MeshBasicMaterial({ color: 0xff9ec2 }));
+        }
+        // Happy smile arc
+        const smile = new THREE.Mesh(
+          new THREE.TorusGeometry(0.26, 0.045, 6, 12, Math.PI),
+          pupilMat,
+        );
+        smile.position.set(0, 0.04, 0.82);
+        smile.rotation.z = Math.PI;
+        cloud.add(smile);
+      }
+
+      // Small friendly Patrol Castle in background (x = 0, z = -12.5)
+      const castle = new THREE.Group();
+      castle.position.set(0, -0.2, -12.2);
+      root.add(castle);
+      const stoneCol = 0xe8d9be;
+      const roofCol = 0xd93b3b;
+      addBox(castle, [5.6, 3.8, 3.6], [0, 1.9, 0], stoneCol);
+      // Battlements
+      for (let i = -2; i <= 2; i++) {
+        addBox(castle, [0.68, 0.65, 0.68], [i * 1.12, 4.05, 1.5], stoneCol);
+      }
+      // Side rounded turrets
+      for (const sx of [-2.8, 2.8]) {
+        addCyl(castle, 0.95, 1.05, 4.8, [sx, 2.4, 0.6], 0xf0e3ca, [0, 0, 0], 14);
+        addCyl(castle, 0.08, 1.25, 1.8, [sx, 5.65, 0.6], roofCol, [0, 0, 0], 14);
+        addSphere(castle, 0.2, [sx, 6.6, 0.6], 0xffdb40);
+      }
+      // Central tall keep & Patrol flag
+      addCyl(castle, 1.15, 1.22, 2.6, [0, 5.0, -0.2], 0xf5ebd5, [0, 0, 0], 16);
+      addCyl(castle, 0.1, 1.5, 2.2, [0, 7.35, -0.2], 0x2a7de1, [0, 0, 0], 16);
+      addCyl(castle, 0.07, 0.07, 1.6, [0, 9.0, -0.2], 0xffe066, [0, 0, 0], 8);
+      const castleFlag = addBox(castle, [1.4, 0.78, 0.06], [0.75, 9.35, -0.2], 0xff4747);
+      banners.push({
+        obj: castleFlag,
+        baseX: 0.75,
+        baseY: 9.35,
+        baseZ: -0.2,
+        baseRotZ: 0,
+        phase: 0.4,
+        speed: 3.4,
+        amp: 0.12,
+      });
+      // Arched doorway & tiny windows
+      addBox(castle, [1.3, 1.65, 0.25], [0, 0.85, 1.78], 0x5c361d);
+      addSphere(castle, 0.65, [0, 1.65, 1.78], 0x5c361d, [1, 1, 0.38]);
+      for (const wx of [-1.5, 1.5]) {
+        addBox(castle, [0.55, 0.82, 0.2], [wx, 2.6, 1.78], 0x2c426e);
+      }
+
+      // Three Large Green Standable Pipes matching colinasPlatforms
+      const addPipe = (x: number, topY: number, r = 1.18) => {
+        const bodyH = topY + 0.55;
+        addCyl(root, r, r, bodyH, [x, topY - 0.52 - bodyH * 0.5 + 0.52, 0], 0x22b83e, [0, 0, 0], 18, pipeMat);
+        // Wide glossy rim cap
+        addCyl(root, r + 0.28, r + 0.28, 0.56, [x, topY - 0.28, 0], 0x35d64e, [0, 0, 0], 18, pipeRimMat);
+        // Dark hollow opening
+        addCyl(root, r - 0.08, r - 0.08, 0.14, [x, topY - 0.04, 0], 0x0d3615, [0, 0, 0], 16, pipeDarkMat);
+        // Specular highlight stripe
+        addBox(root, [0.22, bodyH + 0.2, 0.08], [x - r * 0.5, topY - bodyH * 0.5, r * 0.88], 0x8cff7a, [0, -0.35, 0]);
+      };
+      addPipe(-8.6, 2.55, 1.18);
+      addPipe(0.0, 2.15, 1.12);
+      addPipe(8.6, 2.85, 1.18);
+
+      // Original Patrol Carnivorous Plant emerging from the center pipe (x = 0, top = 2.15)
+      plantNode = new THREE.Group();
+      plantBaseY = 0.25;
+      plantNode.position.set(0, plantBaseY, 0);
+      root.add(plantNode);
+      addCyl(plantNode, 0.24, 0.28, 1.9, [0, 0.85, 0], 0x1ea336, [0, 0, 0], 10);
+      // Cute side leaves
+      for (const sideL of [-1, 1]) {
+        const lf = addSphere(plantNode, 0.48, [sideL * 0.58, 0.72, 0.08], 0x2fd64c, [1.35, 0.34, 0.75]);
+        lf.rotation.z = sideL * 0.42;
+      }
+      // Original coral-magenta spotted snapping head (two hinged jaws!)
+      const headMat = new THREE.MeshStandardMaterial({ color: 0xe83b6d, roughness: 0.4 });
+      const spotMat = new THREE.MeshBasicMaterial({ color: 0xfff3b0 });
+      const toothMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+      plantJawUpper = new THREE.Mesh(
+        new THREE.SphereGeometry(0.76, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.58),
+        headMat,
+      );
+      plantJawUpper.position.set(0, 1.85, 0);
+      plantJawUpper.rotation.z = 0.35;
+      plantNode.add(plantJawUpper);
+      for (const [sx, sy, sz] of [
+        [-0.36, 0.42, 0.56],
+        [0.32, 0.48, 0.52],
+        [0, 0.68, 0.25],
+      ] as Array<[number, number, number]>) {
+        addSphere(plantJawUpper, 0.14, [sx, sy, sz], 0xfff3b0, [1, 1, 0.5], spotMat);
+      }
+      for (const tx of [-0.36, 0, 0.36]) {
+        addCyl(plantJawUpper, 0.02, 0.1, 0.22, [tx, -0.02, 0.62], 0xffffff, [Math.PI, 0, 0], 6, toothMat);
+      }
+      plantJawLower = new THREE.Mesh(
+        new THREE.SphereGeometry(0.72, 14, 10, 0, Math.PI * 2, Math.PI * 0.46, Math.PI * 0.54),
+        headMat,
+      );
+      plantJawLower.position.set(0, 1.78, 0);
+      plantJawLower.rotation.z = -0.35;
+      plantNode.add(plantJawLower);
+      for (const tx of [-0.32, 0.32]) {
+        addCyl(plantJawLower, 0.02, 0.09, 0.2, [tx, 0.08, 0.6], 0xffffff, [0, 0, 0], 6, toothMat);
+      }
+      // Cute determined eyes on the upper head so it feels lively & original
+      for (const ex of [-0.26, 0.26]) {
+        addSphere(plantJawUpper, 0.11, [ex, 0.32, 0.68], 0xffffff, [0.85, 1.15, 0.4], scleraMat);
+        addSphere(plantJawUpper, 0.06, [ex, 0.3, 0.72], 0x1a0d1c, [0.85, 1.1, 0.3], pupilMat);
+      }
+
+      // Three Floating Yellow Patrol ? Blocks (hit from below for healing coin or item!)
+      const blockPositions: Array<[number, number]> = [
+        [-5.0, 4.65],
+        [0.0, 5.45],
+        [5.0, 4.65],
+      ];
+      const qGeo = new THREE.BoxGeometry(1.18, 1.18, 1.18);
+      for (const [bx, by] of blockPositions) {
+        const bNode = new THREE.Group();
+        bNode.position.set(bx, by, 0);
+        root.add(bNode);
+        const matActive = new THREE.MeshStandardMaterial({
+          map: qTex,
+          roughness: 0.35,
+          metalness: 0.12,
+          emissive: 0x6e4300,
+          emissiveIntensity: 0.18,
+        });
+        const matUsed = new THREE.MeshStandardMaterial({ color: 0x8d6342, roughness: 0.85 });
+        const boxMesh = new THREE.Mesh(qGeo, matActive);
+        boxMesh.castShadow = true;
+        bNode.add(boxMesh);
+        questionBlocks.push({
+          node: bNode,
+          boxMesh,
+          baseY: by,
+          bump: 0,
+          used: false,
+          cooldown: 0,
+          matActive,
+          matUsed,
+        });
+      }
+
+      // Block Staircase on the right side (leading up to top = 2.4)
+      const stairCols = [0xd47d3b, 0xbf682c];
+      for (let step = 0; step < 3; step++) {
+        const sx = 10.6 + step * 0.82;
+        const h = (step + 1) * 0.8;
+        for (let r = 0; r <= step; r++) {
+          addBox(root, [0.84, 0.8, 1.8], [sx, r * 0.8 + 0.4, 0], stairCols[(step + r) % 2], [0, 0, 0], brickMat);
+        }
+        // Subtle light top rim on top step
+        if (step === 2) {
+          addBox(root, [1.55, 0.14, 1.9], [sx - 0.1, h - 0.04, 0], 0xffd280);
+        }
+      }
+
+      // Tall Flagpole with wide fluttering Patrol Banner acting as a high pass-through platform (-11.4, top = 5.75)
+      addBox(root, [1.1, 0.9, 1.1], [-12.75, 0.45, 0], 0xd47d3b, [0, 0, 0], brickMat);
+      addCyl(root, 0.11, 0.13, 6.8, [-12.75, 4.15, 0], 0xdbe6f2, [0, 0, 0], 12);
+      addSphere(root, 0.36, [-12.75, 7.65, 0], 0xffd933, [1, 1, 1], new THREE.MeshStandardMaterial({ color: 0xffd933, metalness: 0.55, roughness: 0.25 }));
+      // Sturdy horizontal banner beam (matches platform at centerX: -11.4, radius: 2.15, top: 5.75)
+      const bannerBeam = addBox(root, [3.85, 0.28, 1.35], [-11.4, 5.62, 0], 0xffe066);
+      const bannerCloth = addBox(root, [3.55, 1.05, 0.12], [-11.0, 5.05, -0.58], 0x2a7de1);
+      banners.push({
+        obj: bannerCloth,
+        baseX: -11.0,
+        baseY: 5.05,
+        baseZ: -0.58,
+        baseRotZ: 0,
+        phase: 0.9,
+        speed: 3.2,
+        amp: 0.06,
+      });
+      // Small bright star stripe on banner beam for clear standability
+      addBox(root, [3.9, 0.1, 1.42], [-11.4, 5.74, 0], 0xff5252);
+      bannerBeam.receiveShadow = true;
+    }
   }
 
   // N64 layered silhouette hills
-  const palettes: Record<CharId, number[]> = {
+  const palettes: Record<StageId, number[]> = {
     banana: [0x8ccc9e, 0x4da66b, 0x247a47],
     papita: [0x6b5c9e, 0x4d3d80, 0x2e215c],
     faba: [0xfad99e, 0xebb373, 0xcc854d],
     mexican: [0xfab873, 0xe87b45, 0xa8432a],
     sidra: [0x9ed1a8, 0x6bad7a, 0x3d8557],
+    colinas: [0x6ed473, 0x46ba52, 0x2b943a],
   };
-  const pal = palettes[stageId];
-  for (let layer = 0; layer < 3; layer++) {
-    const z = -24 + layer * 5;
-    const baseY = -2.5 + layer * 0.7;
-    for (let i = 0; i < 7; i++) {
-      const x = -30 + i * 10 + layer * 3;
-      const h = 6 + ((i * 37 + layer * 13) % 5) * 1.5;
-      addCyl(root, 0.2, 6.5 - layer * 0.8, h, [x, baseY + h * 0.32, z], pal[layer], [0, 0, 0], 7);
+  if (stageId !== 'colinas') {
+    const pal = palettes[stageId];
+    for (let layer = 0; layer < 3; layer++) {
+      const z = -24 + layer * 5;
+      const baseY = -2.5 + layer * 0.7;
+      for (let i = 0; i < 7; i++) {
+        const x = -30 + i * 10 + layer * 3;
+        const h = 6 + ((i * 37 + layer * 13) % 5) * 1.5;
+        addCyl(root, 0.2, 6.5 - layer * 0.8, h, [x, baseY + h * 0.32, z], pal[layer], [0, 0, 0], 7);
+      }
     }
   }
   const orbMat = new THREE.MeshBasicMaterial({ color: stageId === 'papita' ? 0xf2ebbf : 0xffdb66 });
-  addSphere(root, 2.6, [-17, 12.5, -27], 0xffdb66, [1, 1, 1], orbMat);
+  addSphere(root, 2.6, [stageId === 'colinas' ? 18.5 : -17, 12.5, -27], 0xffdb66, [1, 1, 1], orbMat);
 
   return {
     root,
@@ -900,5 +1285,10 @@ export function buildStage(stageId: CharId, basePlatforms: Platform[]): StageObj
     floatingMotes,
     banners,
     sunbeams,
+    questionBlocks,
+    plantNode,
+    plantJawUpper,
+    plantJawLower,
+    plantBaseY,
   };
 }

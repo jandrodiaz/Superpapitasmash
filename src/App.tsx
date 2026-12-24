@@ -163,6 +163,7 @@ export function App() {
   const mountRef = useRef<HTMLDivElement>(null);
   const engineRef = useRef<GameEngine | null>(null);
   const [snap, setSnap] = useState<GameSnapshot | null>(null);
+  const [lockHint, setLockHint] = useState(false);
 
   useEffect(() => {
     const el = mountRef.current;
@@ -480,12 +481,39 @@ export function App() {
                   background: 'rgba(24, 108, 64, 0.92)',
                   borderColor: '#66f2a3',
                   fontSize: 'clamp(15px, 2.1vw, 22px)',
-                  minWidth: 'min(260px, 85vw)',
+                  minWidth: 'min(250px, 85vw)',
                 }}
               >
                 Demo: aprender controles
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (snap.colinasUnlocked) {
+                    setLockHint(false);
+                    engineRef.current?.startExtraColinas();
+                  } else {
+                    setLockHint(true);
+                    window.setTimeout(() => setLockHint(false), 3200);
+                  }
+                }}
+                style={{
+                  ...menuBtnStyle,
+                  background: snap.colinasUnlocked ? 'rgba(28, 138, 62, 0.95)' : 'rgba(22, 32, 58, 0.85)',
+                  borderColor: snap.colinasUnlocked ? '#ffe040' : 'rgba(180, 196, 224, 0.45)',
+                  color: snap.colinasUnlocked ? '#fffdf0' : '#c6d4ea',
+                  fontSize: 'clamp(14px, 1.9vw, 20px)',
+                  minWidth: 'min(290px, 85vw)',
+                }}
+              >
+                {snap.colinasUnlocked ? '★ Extra: Colinas de la Patrulla' : '🔒 Colinas de la Patrulla'}
+              </button>
             </div>
+            {lockHint && !snap.colinasUnlocked && (
+              <div style={{ color: '#ffe066', fontSize: 'clamp(13px, 1.8vw, 17px)', fontWeight: 800, textAlign: 'center', ...outlineText }}>
+                Vence al Super Papita Dorado en modo Arcade para desbloquear Colinas de la Patrulla.
+              </div>
+            )}
 
             <div
               style={{

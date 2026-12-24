@@ -25,6 +25,7 @@ import {
   type ItemKind,
   type OverAction,
   type Platform,
+  type StageId,
 } from './types';
 
 interface DemoStepDef {
@@ -170,9 +171,20 @@ export class GameEngine implements GameHost {
     { centerX: -7.2, centerZ: -3.4, radius: 2.4, top: 3.1 },
     { centerX: 7.2, centerZ: -3.4, radius: 2.4, top: 3.1 },
   ];
+  private colinasPlatforms: Platform[] = [
+    { centerX: -7.5, centerZ: 0, radius: 6.2, top: 0.0 },
+    { centerX: 7.5, centerZ: 0, radius: 6.2, top: 0.0 },
+    { centerX: 0, centerZ: 0, radius: 3.6, top: -0.25 },
+    { centerX: -8.6, centerZ: 0, radius: 1.55, top: 2.55 },
+    { centerX: 0.0, centerZ: 0, radius: 1.45, top: 2.15 },
+    { centerX: 8.6, centerZ: 0, radius: 1.55, top: 2.85 },
+    { centerX: 12.2, centerZ: 0, radius: 1.65, top: 2.4 },
+    { centerX: -11.4, centerZ: 0, radius: 2.15, top: 5.75 },
+  ];
   private platforms: Platform[] = [];
   private stage: StageObjects | null = null;
-  private currentStage: CharId = 'banana';
+  private currentStage: StageId = 'banana';
+  private colinasUnlocked = false;
 
   private player: Fighter | null = null;
   private cpu: Fighter | null = null;
@@ -223,6 +235,8 @@ export class GameEngine implements GameHost {
   private ghostDir = 1;
   private ghostCd = new Map<Fighter, number>();
   private cannonCd = new Map<Fighter, number>();
+  private plantCd = new Map<Fighter, number>();
+  private plantTimer = 0;
   private windTimer = 9;
   private windActive = 0;
   private windDir = 1;
@@ -302,6 +316,12 @@ export class GameEngine implements GameHost {
     this.camera.position.set(0, 9, 24);
     this.camera.lookAt(0, 1.2, 0);
 
+    try {
+      this.colinasUnlocked = localStorage.getItem('sps_colinas_unlocked') === '1';
+    } catch {
+      this.colinasUnlocked = false;
+    }
+
     this.buildLights();
     this.loadStage('banana');
     this.createFighters('banana', 'faba');
@@ -335,22 +355,25 @@ export class GameEngine implements GameHost {
     this.scene.add(fill);
   }
 
-  private loadStage(stageId: CharId): void {
+  private loadStage(stageId: StageId): void {
     if (this.stage) {
       this.scene.remove(this.stage.root);
     }
     this.clearRollingBarrels();
     this.ghostCd.clear();
     this.cannonCd.clear();
+    this.plantCd.clear();
+    this.plantTimer = 0;
     this.stageTime = 0;
     this.ghostDir = 1;
     this.windTimer = 9;
     this.windActive = 0;
     this.barrelTimer = 5;
 
-    this.platforms = this.basePlatforms.map((p) => ({ ...p }));
+    const layout = stageId === 'colinas' ? this.colinasPlatforms : this.basePlatforms;
+    this.platforms = layout.map((p) => ({ ...p }));
     this.currentStage = stageId;
-    this.stage = buildStage(stageId, this.basePlatforms);
+    this.stage = buildStage(stageId, layout);
     if (this.stage.dynamicPlatform) {
       this.platforms.push(this.stage.dynamicPlatform);
     }
@@ -555,6 +578,27 @@ export class GameEngine implements GameHost {
     this.emitSnapshot();
   }
 
+  public startExtraColinas(pChar?: CharId): void {
+    this.unlockAudio();
+    const chosen = pChar ?? this.playerChar;
+    this.playerChar = chosen;
+    this.gameMode = 'single';
+    this.bossLevel = false;
+    this.overVisible = false;
+    this.loadStage('colinas');
+    const others = CHAR_ORDER.filter((c) => c !== chosen);
+    const rival = others[Math.floor(Math.random() * others.length)];
+    this.createFighters(chosen, rival);
+    this.aiFactor = 1.15;
+    this.levelLabel = 'EXTRA: Colinas de la Patrulla';
+    this.state = 'fight';
+    this.beginVersusCountdown(
+      `${CHAR_NAMES[chosen]}\nVS\n${CHAR_NAMES[rival]}`,
+      'en Colinas de la Patrulla',
+    );
+    this.emitSnapshot();
+  }
+
   public onOverPrimary(): void {
     this.unlockAudio();
     switch (this.overAction) {
@@ -571,6 +615,9 @@ export class GameEngine implements GameHost {
         break;
       case 'arcade_again':
         this.startArcade(this.playerChar);
+        break;
+      case 'extra_level':
+        this.startExtraColinas(this.playerChar);
         break;
       default:
         this.startMatch(this.playerChar, this.cpuChar);
@@ -1175,7 +1222,14 @@ export class GameEngine implements GameHost {
       f.jumpsLeft = 2;
       f.recoveryUsed = false;
       this.spawnHitSpark(new THREE.Vector3(0, -0.6, 0), 0x66bfff);
-      this.showBannerText(this.currentStage === 'banana' ? '¡AL RÍO! +6%' : '¡DE VUELTA! +6%', 0.8);
+      this.showBannerText(
+        this.currentStage === 'banana'
+          ? '¡AL RÍO! +6%'
+          : this.currentStage === 'colinas'
+            ? '¡RESCATE! +6%'
+            : '¡DE VUELTA! +6%',
+        0.8,
+      );
     }
   }
 
@@ -1222,10 +1276,16 @@ export class GameEngine implements GameHost {
     this.banner = '';
     if (this.gameMode === 'arcade' && this.arcadeOrder.length > 0) {
       if (winner === this.player && this.bossLevel) {
+        this.colinasUnlocked = true;
+        try {
+          localStorage.setItem('sps_colinas_unlocked', '1');
+        } catch {
+          // ignore storage failure
+        }
         this.overTitle = `¡CAMPEÓN: ${this.player.displayName.toUpperCase()}!`;
-        this.overSubtitle = '¡Has vencido al Super Papita Dorado!';
-        this.overPrimaryText = 'Jugar otra vez';
-        this.overAction = 'arcade_again';
+        this.overSubtitle = '¡Has vencido al Super Papita Dorado y desbloqueado Colinas de la Patrulla!';
+        this.overPrimaryText = '¡Ir a Colinas de la Patrulla!';
+        this.overAction = 'extra_level';
       } else if (winner === this.player && this.arcadeLevel >= this.arcadeOrder.length - 1) {
         this.overTitle = '¡ÚLTIMO NIVEL SUPERADO!';
         this.overSubtitle = 'Queda el jefe final: Super Papita Dorado en la mansión.';
@@ -1701,6 +1761,98 @@ export class GameEngine implements GameHost {
         }
         break;
       }
+      case 'colinas': {
+        // 1) Interactive floating Patrol ? blocks (hit from below for healing coin or item)
+        for (const qb of this.stage.questionBlocks) {
+          if (qb.bump > 0) {
+            qb.bump = Math.max(0, qb.bump - delta * 2.2);
+            qb.node.position.y = qb.baseY + Math.sin(qb.bump * Math.PI) * 0.42;
+          } else {
+            qb.node.position.y = qb.baseY + Math.sin(this.stageTime * 2.1 + qb.node.position.x) * 0.04;
+          }
+          if (qb.used) {
+            qb.cooldown -= delta;
+            if (qb.cooldown <= 0) {
+              qb.used = false;
+              qb.boxMesh.material = qb.matActive;
+              this.spawnChargeSpark(new THREE.Vector3(qb.node.position.x, qb.baseY, 0), 0xffe44d, 0.7);
+            }
+            continue;
+          }
+          for (const f of this.fighters) {
+            if (f.respawnTimer > 0 || f.dead) continue;
+            const dx = Math.abs(f.position.x - qb.node.position.x);
+            const headY = f.position.y + 1.95;
+            if (f.velocity.y > 0.25 && dx < 1.05 && headY >= qb.baseY - 0.62 && f.position.y + 0.9 <= qb.baseY + 0.45) {
+              qb.used = true;
+              qb.bump = 1.0;
+              qb.cooldown = 13.0;
+              qb.boxMesh.material = qb.matUsed;
+              f.velocity.y = Math.min(f.velocity.y, -1.8);
+              this.playSfx('block_hit');
+              this.spawnHitSpark(new THREE.Vector3(qb.node.position.x, qb.baseY - 0.4, 0), 0xffe44d);
+              if (Math.random() < 0.56) {
+                f.percent = Math.max(0, f.percent - 12);
+                this.playSfx('coin');
+                this.burst(new THREE.Vector3(qb.node.position.x, qb.baseY + 0.85, 0), 0xffdd33, 12, 4.5, 0.9);
+                this.showBanner('¡Moneda de la Patrulla! -12%', 0.95);
+              } else {
+                const pool: ItemKind[] = ['apple', 'heart', 'star', 'bat', 'bomb'];
+                const pick = pool[Math.floor(Math.random() * pool.length)];
+                this.spawnItem(pick, new THREE.Vector3(qb.node.position.x, qb.baseY + 1.15, 0));
+              }
+              this.emitSnapshot();
+              break;
+            }
+          }
+        }
+
+        // 2) Original Patrol carnivorous plant rising from center green pipe (x = 0)
+        const pNode = this.stage.plantNode;
+        if (pNode) {
+          this.plantTimer = (this.plantTimer + delta) % 6.8;
+          // Hidden 0..2.2s, rise 2.2..3.0s, active/chomp 3.0..5.2s, retract 5.2..6.0s, hidden 6.0..6.8s
+          let ext = 0;
+          if (this.plantTimer >= 2.2 && this.plantTimer < 3.0) {
+            ext = (this.plantTimer - 2.2) / 0.8;
+          } else if (this.plantTimer >= 3.0 && this.plantTimer < 5.2) {
+            ext = 1;
+          } else if (this.plantTimer >= 5.2 && this.plantTimer < 6.0) {
+            ext = 1 - (this.plantTimer - 5.2) / 0.8;
+          }
+          const smoothExt = ext * ext * (3 - 2 * ext);
+          pNode.position.y = this.stage.plantBaseY + smoothExt * 1.95;
+
+          const chomp = smoothExt > 0.7 ? Math.abs(Math.sin(this.stageTime * 8.5)) * 0.48 : 0.14;
+          if (this.stage.plantJawUpper) this.stage.plantJawUpper.rotation.z = 0.22 + chomp;
+          if (this.stage.plantJawLower) this.stage.plantJawLower.rotation.z = -(0.22 + chomp);
+
+          if (smoothExt > 0.55) {
+            const headPosY = pNode.position.y + 1.85;
+            for (const f of this.fighters) {
+              const cd = Math.max(0, (this.plantCd.get(f) ?? 0) - delta);
+              this.plantCd.set(f, cd);
+              if (cd > 0 || f.respawnTimer > 0 || f.dead) continue;
+              const dx = f.position.x;
+              const dy = f.position.y + 0.9 - headPosY;
+              if (Math.hypot(dx, dy) < 1.65) {
+                this.plantCd.set(f, 1.35);
+                const dir = new THREE.Vector3(Math.abs(dx) > 0.12 ? Math.sign(dx) : 1, 0, 0);
+                f.takeHit(7, dir, 0.92, null, 48);
+                this.playSfx('plant_bite');
+                this.spawnHitSpark(new THREE.Vector3(0, headPosY, 0.2), 0xff668e);
+                this.showBanner('¡Cuidado con la planta!', 0.85);
+              }
+            }
+          } else {
+            for (const f of this.fighters) {
+              const cd = Math.max(0, (this.plantCd.get(f) ?? 0) - delta);
+              this.plantCd.set(f, cd);
+            }
+          }
+        }
+        break;
+      }
     }
   }
 
@@ -2152,6 +2304,7 @@ export class GameEngine implements GameHost {
       banner: this.banner,
       muted: this.sound.muted,
       screenFlash: this.screenFlash,
+      colinasUnlocked: this.colinasUnlocked,
       versusVisible: this.state === 'fight' && this.versusTimer > 0,
       versusTitle: this.versusTitle,
       versusSub: this.versusSub,

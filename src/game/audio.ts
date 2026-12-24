@@ -1,4 +1,4 @@
-import type { CharId } from './types';
+import type { StageId } from './types';
 
 const SAMPLE_RATE = 22050;
 
@@ -60,8 +60,8 @@ function sampleWave(phase: number, wave: WaveType): number {
   }
 }
 
-// 5 completely original 8-bar chiptune themes tailored to each stage
-const STAGE_MUSIC: Record<CharId, StageMusicDef> = {
+// 6 completely original 8-bar chiptune themes tailored to each stage
+const STAGE_MUSIC: Record<StageId, StageMusicDef> = {
   // Jungle Japes — upbeat sunny island groove
   banana: {
     bpm: 138,
@@ -227,13 +227,46 @@ const STAGE_MUSIC: Record<CharId, StageMusicDef> = {
     ].map((c) => c.map(note)),
     drumPattern: 'K..h S.hK K.h. S.hh',
   },
+  // Colinas de la Patrulla — bright, bouncy sunny platformer theme in G/C major
+  colinas: {
+    bpm: 150,
+    leadWave: 'square',
+    harmonyWave: 'pulse25',
+    bassWave: 'tri',
+    swing: 0.04,
+    lead: nList(
+      'E5 G5 A5 G5 C6 - B5 G5   F5 A5 G5 E5 D5 - - - ' +
+      'E5 G5 B5 A5 D6 - C6 A5   G5 E5 F5 D5 C5 - - - ' +
+      'A5 - C6 B5 G5 - E5 G5    A5 - F5 G5 E5 - C5 - ' +
+      'D5 F5 A5 B5 C6 - A5 G5   F5 - D5 B4 C5 - - -',
+    ),
+    harmony: nList(
+      'C5 E5 F5 E5 G5 - G5 E5   D5 F5 E5 C5 B4 - - - ' +
+      'C5 E5 G5 F5 A5 - G5 F5   E5 C5 D5 B4 G4 - - - ' +
+      'F5 - A5 G5 E5 - C5 E5    F5 - D5 E5 C5 - G4 - ' +
+      'B4 D5 F5 G5 A5 - F5 E5   D5 - B4 G4 G4 - - -',
+    ),
+    bass: nList(
+      'C3 G2 F2 G2   C3 G2 G2 D3 ' +
+      'C3 E2 F2 C3   G2 D3 C3 G2 ' +
+      'F2 C3 C3 G2   F2 D3 C3 G2 ' +
+      'D3 G2 F2 C3   G2 D3 C3 -',
+    ),
+    chords: [
+      ['C4', 'E4', 'G4'], ['F3', 'A3', 'C4'], ['C4', 'E4', 'G4'], ['G3', 'B3', 'D4'],
+      ['C4', 'E4', 'G4'], ['F3', 'A3', 'C4'], ['G3', 'B3', 'D4'], ['C4', 'E4', 'G4'],
+      ['F3', 'A3', 'C4'], ['C4', 'E4', 'G4'], ['F3', 'A3', 'C4'], ['C4', 'E4', 'G4'],
+      ['D4', 'F4', 'A4'], ['F3', 'A3', 'C4'], ['G3', 'B3', 'D4'], ['C4', 'E4', 'G4'],
+    ].map((c) => c.map(note)),
+    drumPattern: 'K.hS K.hK K.hS Khhk',
+  },
 };
 
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private buffers = new Map<string, AudioBuffer>();
-  private stageMusicBuffers = new Map<CharId, AudioBuffer>();
-  private currentStage: CharId = 'banana';
+  private stageMusicBuffers = new Map<StageId, AudioBuffer>();
+  private currentStage: StageId = 'banana';
   private musicSource: AudioBufferSourceNode | null = null;
   private musicGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
@@ -269,7 +302,7 @@ export class SoundEngine {
     }
   }
 
-  public playMusicForStage(stageId: CharId): void {
+  public playMusicForStage(stageId: StageId): void {
     if (this.currentStage === stageId && this.musicSource) return;
     this.currentStage = stageId;
     if (!this.unlocked || this.muted) return;
@@ -302,7 +335,7 @@ export class SoundEngine {
     src.start();
   }
 
-  private getStageMusicBuffer(stageId: CharId): AudioBuffer | null {
+  private getStageMusicBuffer(stageId: StageId): AudioBuffer | null {
     if (!this.ctx) return null;
     const cached = this.stageMusicBuffers.get(stageId);
     if (cached) return cached;
@@ -311,7 +344,7 @@ export class SoundEngine {
     return buf;
   }
 
-  private startMusic(stageId: CharId): void {
+  private startMusic(stageId: StageId): void {
     if (!this.ctx || !this.musicGain || this.musicSource) return;
     const buf = this.getStageMusicBuffer(stageId);
     if (!buf) return;
@@ -494,10 +527,13 @@ export class SoundEngine {
       barrel: [145, 78, 0.2, 0.58, 'sine', 0.52, 1.4],
       grab: [420, 260, 0.12, 0.36, 'tri', 0.25, 1.4],
       combo_ping: [880, 1320, 0.1, 0.26, 'pulse25', 0, 1.8],
+      block_hit: [210, 460, 0.11, 0.42, 'square', 0.15, 1.7],
+      plant_bite: [340, 95, 0.18, 0.55, 'saw', 0.38, 1.4],
     };
     for (const [k, [fa, fb, d, v, w, nm, dec]] of Object.entries(defs)) {
       this.buffers.set(k, this.makeTone(fa, fb, d, v, w, nm, dec));
     }
+    this.buffers.set('coin', this.makeArpSfx([988, 1319], 0.065, 0.36, 'pulse25'));
     this.buffers.set(
       'final_charge',
       this.makeArpSfx([392, 494, 587, 784, 988, 1175], 0.055, 0.42, 'pulse25'),
