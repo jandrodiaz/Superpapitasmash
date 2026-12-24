@@ -1,9 +1,10 @@
 extends Control
-## Joystick virtual único de 360°, como el de Superpapita Mansion: base
-## circular grande abajo a la izquierda y palanca que sigue al dedo en
-## cualquier dirección, con zona muerta pequeña y retorno al centro al
-## soltar. Sigue su dedo por índice, así el otro pulgar puede pulsar
-## SALTO/GOLPE/ESPECIAL a la vez (multitáctil real). También va con ratón.
+## Joystick virtual único de 360°, como el de Superpapita Mansion: un
+## círculo pequeño dentro de un círculo grande abajo a la izquierda; el
+## círculo interior sigue al dedo en cualquier dirección, sin palanca.
+## Zona muerta pequeña y retorno al centro al soltar. Sigue su dedo por
+## índice, así el otro pulgar puede pulsar SALTO/GOLPE/ESPECIAL a la vez
+## (multitáctil real). También va con ratón.
 
 signal changed(value: Vector2)
 
@@ -11,7 +12,7 @@ const DEADZONE := 0.12
 
 var value := Vector2.ZERO # -1..1 en cada eje, magnitud <= 1
 var _touch_index := -999 # dedo que lo controla; -1 = ratón
-var _knob_offset := Vector2.ZERO # desplazamiento visual de la palanca (px)
+var _knob_offset := Vector2.ZERO # desplazamiento del círculo interior (px)
 var _forced := Vector2.ZERO # solo para la captura de verificación
 var _has_forced := false
 
@@ -95,21 +96,13 @@ func _draw() -> void:
 	var center := size * 0.5
 	var r := _radius() - 4.0
 	var active := _touch_index != -999 or _has_forced
-	# Base: sombra, disco translúcido, anillo y marcas de dirección.
-	draw_circle(center + Vector2(0, 6), r, Color(0, 0, 0, 0.35))
-	draw_circle(center, r, Color(0.05, 0.18, 0.45, 0.68))
+	# Solo un círculo dentro de otro: base translúcida con su borde y,
+	# dentro, el círculo pequeño que sigue al dedo. Sin palanca ni tallo.
+	draw_circle(center, r, Color(0.05, 0.18, 0.45, 0.45))
 	draw_arc(center, r - 3.0, 0.0, TAU, 64,
-			Color(1, 1, 1, 0.9 if active else 0.6), 6.0, true)
-	draw_arc(center, r * 0.72, 0.0, TAU, 48, Color(1, 1, 1, 0.22), 3.0, true)
-	for i in 4:
-		var a := float(i) * PI * 0.5
-		var dir := Vector2(cos(a), sin(a))
-		draw_circle(center + dir * r * 0.86, r * 0.045, Color(1, 1, 1, 0.55))
-	# Palanca que sigue al dedo.
-	var knob_r := r * 0.42
+			Color(1, 1, 1, 0.85 if active else 0.55), 5.0, true)
+	var knob_r := r * 0.38
 	var knob := center + (_knob_offset if not _has_forced else _forced * r * 0.72)
-	draw_circle(knob + Vector2(0, 5), knob_r, Color(0, 0, 0, 0.4))
-	draw_circle(knob, knob_r, Color(0.15, 0.45, 0.95, 0.92) if active else Color(0.2, 0.4, 0.8, 0.8))
-	draw_arc(knob, knob_r - 3.0, 0.0, TAU, 48, Color(1, 1, 1, 0.95), 5.0, true)
-	draw_circle(knob - Vector2(knob_r * 0.3, knob_r * 0.35), knob_r * 0.28,
-			Color(1, 1, 1, 0.45))
+	draw_circle(knob, knob_r,
+			Color(0.15, 0.45, 0.95, 0.9) if active else Color(0.2, 0.4, 0.8, 0.75))
+	draw_arc(knob, knob_r - 2.5, 0.0, TAU, 48, Color(1, 1, 1, 0.9), 4.0, true)
