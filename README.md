@@ -21,10 +21,9 @@ Genera la web estática en `dist/` con rutas relativas (`base: './'`), lista par
 
 ## Desplegar en GitHub Pages
 
-El repositorio incluye el flujo automático `.github/workflows/deploy.yml` que compila Vite y publica exclusivamente la carpeta `dist/` (sustituyendo cualquier exportación antigua de Godot).
+El repositorio incluye el flujo automático `.github/workflows/deploy.yml` que compila Vite y publica exclusivamente la carpeta `dist/`.
 
 1. Sube los cambios a la rama principal (`main` o `master`).
 2. En GitHub, ve a **Settings → Pages**.
 3. En **Build and deployment → Source**, selecciona **GitHub Actions**.
-4. Si existía algún workflow antiguo de Godot en `.github/workflows/`, bórralo.
-5. Ejecuta el workflow **Deploy to GitHub Pages** (o haz un push) y recarga con caché limpia.
+4. Ejecuta el workflow **Deploy to GitHub Pages** (o haz un push) y recarga con caché limpia.

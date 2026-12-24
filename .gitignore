@@ -4,10 +4,5 @@ dist/
 dev-dist/
 *.local
 
-# Old Godot export / archives
-.godot/
-*.import
-build/
-exports/
-*.pck
+# Archives
 *.zip

@@ -202,7 +202,7 @@ export function App() {
         </>
       )}
 
-      {/* Top-right utility buttons (always accessible like main.gd) */}
+      {/* Top-right utility buttons */}
       {snap && (
         <div style={{ position: 'fixed', top: 14, right: 14, display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 8, zIndex: 25 }}>
           <button
