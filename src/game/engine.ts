@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { SoundEngine } from './audio';
 import { Fighter } from './fighter';
 import { Projectile, type ProjectileKind } from './projectile';
-import { buildStage, type StageObjects } from './stages';
+import { buildStage, STAGE_LAYOUTS, type StageObjects } from './stages';
 import { createLabelSprite } from './textures';
 import {
   ARENA_RADIUS,
@@ -152,6 +152,36 @@ function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
 
+export interface NetInputState {
+  x: number;
+  y: number;
+  jump: boolean;
+  attack: boolean;
+  special: boolean;
+  shield: boolean;
+  grab: boolean;
+}
+
+export interface NetFighterState {
+  x: number; y: number; vx: number; vy: number;
+  facing: number; percent: number; lives: number;
+  onGround: boolean; shielding: boolean; shieldHealth: number;
+  hitstun: number; dead: boolean; finalReady: boolean;
+  respawnTimer: number; heldItem: string; starTimer: number;
+}
+
+export interface NetMatchState {
+  host: NetFighterState;
+  guest: NetFighterState;
+  banner: string;
+  state: GameState;
+  overTitle: string;
+  overSubtitle: string;
+  versusTitle: string;
+  versusSub: string;
+  versus: boolean;
+}
+
 function hexCss(hex: number): string {
   return '#' + hex.toString(16).padStart(6, '0');
 }
@@ -164,23 +194,7 @@ export class GameEngine implements GameHost {
   private camera: THREE.PerspectiveCamera;
   private sound = new SoundEngine();
 
-  private basePlatforms: Platform[] = [
-    { centerX: -7.2, centerZ: 0, radius: 6.2, top: 0.0 },
-    { centerX: 7.2, centerZ: 0, radius: 6.2, top: 0.0 },
-    { centerX: 0, centerZ: 0, radius: 3.4, top: -0.9 },
-    { centerX: -7.2, centerZ: -3.4, radius: 2.4, top: 3.1 },
-    { centerX: 7.2, centerZ: -3.4, radius: 2.4, top: 3.1 },
-  ];
-  private colinasPlatforms: Platform[] = [
-    { centerX: -7.5, centerZ: 0, radius: 6.2, top: 0.0 },
-    { centerX: 7.5, centerZ: 0, radius: 6.2, top: 0.0 },
-    { centerX: 0, centerZ: 0, radius: 3.6, top: -0.25 },
-    { centerX: -8.6, centerZ: 0, radius: 1.55, top: 2.55 },
-    { centerX: 0.0, centerZ: 0, radius: 1.45, top: 2.15 },
-    { centerX: 8.6, centerZ: 0, radius: 1.55, top: 2.85 },
-    { centerX: 12.2, centerZ: 0, radius: 1.65, top: 2.4 },
-    { centerX: -11.4, centerZ: 0, radius: 2.15, top: 5.75 },
-  ];
+  private selectedStage: StageId = 'colina';
   private platforms: Platform[] = [];
   private stage: StageObjects | null = null;
   private currentStage: StageId = 'banana';
@@ -288,6 +302,12 @@ export class GameEngine implements GameHost {
   private prevShield = false;
   private prevGrab = false;
 
+  // Online versus (host authoritative; guest mirrors host state)
+  private netRole: 'host' | 'guest' | null = null;
+  private remoteInput: NetInputState = { x: 0, y: 0, jump: false, attack: false, special: false, shield: false, grab: false };
+  private prevRemote = { jump: false, attack: false, special: false, shield: false, grab: false };
+  private netTargets: { host: NetFighterState; guest: NetFighterState } | null = null;
+
   // Shared particle geometry
   private particleGeo = new THREE.SphereGeometry(0.14, 6, 4);
   private trailGeo = new THREE.SphereGeometry(0.5, 8, 6);
@@ -370,7 +390,7 @@ export class GameEngine implements GameHost {
     this.windActive = 0;
     this.barrelTimer = 5;
 
-    const layout = stageId === 'colinas' ? this.colinasPlatforms : this.basePlatforms;
+    const layout = STAGE_LAYOUTS[stageId];
     this.platforms = layout.map((p) => ({ ...p }));
     this.currentStage = stageId;
     this.stage = buildStage(stageId, layout);
@@ -390,7 +410,7 @@ export class GameEngine implements GameHost {
     this.rollingBarrels = [];
   }
 
-  private createFighters(pChar: CharId, cChar?: CharId): void {
+  private createFighters(pChar: CharId, cChar?: CharId, playerOnRight = false): void {
     for (const f of this.fighters) this.scene.remove(f.group);
     this.fighters = [];
     for (const p of this.projectiles) this.scene.remove(p.group);
@@ -417,13 +437,14 @@ export class GameEngine implements GameHost {
       this.cpuChar = others[Math.floor(Math.random() * others.length)];
     }
 
+    const spawnY = 3.2;
     this.player = new Fighter(this.playerChar, this.platforms, this);
     this.scene.add(this.player.group);
-    this.player.resetForMatch(new THREE.Vector3(-6, 0, 0), 1);
+    this.player.resetForMatch(new THREE.Vector3(playerOnRight ? 6 : -6, spawnY, 0), playerOnRight ? -1 : 1);
 
     this.cpu = new Fighter(this.cpuChar, this.platforms, this);
     this.scene.add(this.cpu.group);
-    this.cpu.resetForMatch(new THREE.Vector3(6, 0, 0), -1);
+    this.cpu.resetForMatch(new THREE.Vector3(playerOnRight ? -6 : 6, spawnY, 0), playerOnRight ? 1 : -1);
 
     this.fighters = [this.player, this.cpu];
     this.emitSnapshot();
@@ -446,6 +467,19 @@ export class GameEngine implements GameHost {
     this.emitSnapshot();
   }
 
+  public setSelectedStage(stageId: StageId): void {
+    this.selectedStage = stageId;
+    if (this.state === 'menu') {
+      this.loadStage(stageId);
+      this.createFighters(this.playerChar, this.cpuChar);
+      this.emitSnapshot();
+    }
+  }
+
+  public getSelectedStage(): StageId {
+    return this.selectedStage;
+  }
+
   public chooseFighter(cid: CharId): void {
     this.unlockAudio();
     if (this.gameMode === 'demo') {
@@ -454,7 +488,7 @@ export class GameEngine implements GameHost {
       this.startArcade(cid);
     } else {
       const others = CHAR_ORDER.filter((c) => c !== cid);
-      this.startMatch(cid, others[Math.floor(Math.random() * others.length)]);
+      this.startMatch(cid, others[Math.floor(Math.random() * others.length)], this.selectedStage);
     }
   }
 
@@ -526,18 +560,155 @@ export class GameEngine implements GameHost {
     }
   }
 
-  public startMatch(pChar: CharId, cChar?: CharId): void {
+  public startMatch(pChar: CharId, cChar?: CharId, stageId?: StageId): void {
     const rival = cChar ?? CHAR_ORDER.filter((c) => c !== pChar)[Math.floor(Math.random() * 4)];
+    const stage = stageId ?? rival;
+    this.netRole = null;
     this.overVisible = false;
-    this.loadStage(rival);
+    this.loadStage(stage);
     this.createFighters(pChar, rival);
     this.aiFactor = 1.0;
-    this.levelLabel = `${CHAR_NAMES[rival]} en ${STAGE_NAMES[rival]}`;
+    this.levelLabel = `${CHAR_NAMES[rival]} en ${STAGE_NAMES[stage]}`;
     this.state = 'fight';
     this.bossLevel = false;
-    this.beginVersusCountdown(`${CHAR_NAMES[pChar]}\nVS\n${CHAR_NAMES[rival]}`, `en ${STAGE_NAMES[rival]}`);
+    this.beginVersusCountdown(`${CHAR_NAMES[pChar]}\nVS\n${CHAR_NAMES[rival]}`, `en ${STAGE_NAMES[stage]}`);
     this.emitSnapshot();
   }
+
+  // ---------------------------------------------------------- online --
+  public startVersus(localChar: CharId, remoteChar: CharId, stageId: StageId, role: 'host' | 'guest'): void {
+    this.unlockAudio();
+    this.netRole = role;
+    this.gameMode = 'versus';
+    this.bossLevel = false;
+    this.overVisible = false;
+    this.remoteInput = { x: 0, y: 0, jump: false, attack: false, special: false, shield: false, grab: false };
+    this.prevRemote = { jump: false, attack: false, special: false, shield: false, grab: false };
+    this.netTargets = null;
+    this.loadStage(stageId);
+    // Host plays on the left, guest on the right, on both screens.
+    this.createFighters(localChar, remoteChar, role === 'guest');
+    this.levelLabel = role === 'host' ? '2 dispositivos · tú creaste la sala' : '2 dispositivos · sala unida';
+    this.state = 'fight';
+    const hostChar = role === 'host' ? localChar : remoteChar;
+    const guestChar = role === 'host' ? remoteChar : localChar;
+    this.beginVersusCountdown(
+      `${CHAR_NAMES[hostChar]}\nVS\n${CHAR_NAMES[guestChar]}`,
+      `en ${STAGE_NAMES[stageId]}`,
+    );
+    this.emitSnapshot();
+  }
+
+  public getNetRole(): 'host' | 'guest' | null {
+    return this.netRole;
+  }
+
+  public setRemoteInput(input: NetInputState): void {
+    this.remoteInput = input;
+  }
+
+  /** Current local controls as a plain state, for sending to the host. */
+  public currentInputState(): NetInputState {
+    let x = this.joyValue.x;
+    let y = this.joyValue.y;
+    let kx = 0;
+    let ky = 0;
+    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) kx -= 1;
+    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) kx += 1;
+    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) ky -= 1;
+    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) ky += 1;
+    if (kx !== 0 || ky !== 0) {
+      const len = Math.hypot(kx, ky);
+      x = kx / len;
+      y = ky / len;
+    }
+    return {
+      x: clamp(x, -1, 1),
+      y: clamp(y, -1, 1),
+      jump: this.keys.has('Space') || this.touch.jump,
+      attack: this.keys.has('KeyJ') || this.keys.has('KeyZ') || this.touch.attack,
+      special: this.keys.has('KeyK') || this.keys.has('KeyX') || this.touch.special,
+      shield: this.keys.has('KeyL') || this.keys.has('ShiftLeft') || this.touch.shield,
+      grab: this.keys.has('KeyU') || this.touch.grab,
+    };
+  }
+
+  private fighterNetState(f: Fighter): NetFighterState {
+    return {
+      x: f.position.x, y: f.position.y, vx: f.velocity.x, vy: f.velocity.y,
+      facing: f.facing, percent: f.percent, lives: f.lives,
+      onGround: f.onGround, shielding: f.shielding, shieldHealth: f.shieldHealth,
+      hitstun: f.hitstun, dead: f.dead, finalReady: f.finalReady,
+      respawnTimer: f.respawnTimer, heldItem: f.heldItem, starTimer: f.starTimer,
+    };
+  }
+
+  public serializeNetState(): NetMatchState | null {
+    if (!this.player || !this.cpu || this.netRole !== 'host') return null;
+    return {
+      host: this.fighterNetState(this.player),
+      guest: this.fighterNetState(this.cpu),
+      banner: this.banner,
+      state: this.state,
+      overTitle: this.overTitle,
+      overSubtitle: this.overSubtitle,
+      versusTitle: this.versusTitle,
+      versusSub: this.versusSub,
+      versus: this.state === 'fight' && this.versusTimer > 0,
+    };
+  }
+
+  public applyNetState(s: NetMatchState): void {
+    if (this.netRole !== 'guest') return;
+    this.netTargets = { host: s.host, guest: s.guest };
+    this.banner = s.banner;
+    this.versusTitle = s.versusTitle;
+    this.versusSub = s.versusSub;
+    if (s.versus) this.versusTimer = Math.max(this.versusTimer, 0.2);
+    else this.versusTimer = 0;
+    if (s.state === 'over' && this.state !== 'over') {
+      this.state = 'over';
+      this.overTitle = s.overTitle;
+      this.overSubtitle = s.overSubtitle;
+      this.overPrimaryText = 'Revancha';
+      this.overSecondaryText = 'Salir de la sala';
+      this.overVisible = true;
+    }
+    this.emitSnapshot();
+  }
+
+  /** Guest-side smoothing towards the host's authoritative positions. */
+  private mirrorNetTargets(delta: number): void {
+    if (!this.netTargets || !this.player || !this.cpu) return;
+    const apply = (f: Fighter, t: NetFighterState) => {
+      const k = Math.min(1, delta * 18);
+      const dist = Math.hypot(t.x - f.position.x, t.y - f.position.y);
+      if (dist > 4) {
+        f.position.set(t.x, t.y, 0);
+      } else {
+        f.position.x += (t.x - f.position.x) * k;
+        f.position.y += (t.y - f.position.y) * k;
+      }
+      f.velocity.set(t.vx, t.vy, 0);
+      f.facing = t.facing;
+      f.facingDir.set(t.facing, 0, 0);
+      f.percent = t.percent;
+      f.lives = t.lives;
+      f.onGround = t.onGround;
+      f.shielding = t.shielding;
+      f.shieldHealth = t.shieldHealth;
+      f.hitstun = t.hitstun;
+      f.dead = t.dead;
+      f.finalReady = t.finalReady;
+      f.respawnTimer = t.respawnTimer;
+      f.heldItem = (t.heldItem as '' | 'bat' | 'bomb') || '';
+      f.starTimer = t.starTimer;
+      f.group.visible = !t.dead && t.respawnTimer <= 0;
+    };
+    apply(this.cpu, this.netTargets.host);
+    apply(this.player, this.netTargets.guest);
+  }
+
 
   public startArcade(pChar: CharId): void {
     this.playerChar = pChar;
@@ -625,12 +796,14 @@ export class GameEngine implements GameHost {
   }
 
   public backToMenu(): void {
+    this.netRole = null;
+    this.netTargets = null;
     this.overVisible = false;
     this.versusTimer = 0;
     this.countdownTimer = 0;
     this.banner = '';
     this.levelLabel = '';
-    if (this.gameMode === 'demo') this.gameMode = 'arcade';
+    if (this.gameMode === 'demo' || this.gameMode === 'versus') this.gameMode = 'arcade';
     this.loadStage('banana');
     this.createFighters(this.playerChar, 'faba');
     this.state = 'menu';
@@ -646,6 +819,15 @@ export class GameEngine implements GameHost {
   public setJoystick(x: number, y: number): void {
     this.joyValue.x = x;
     this.joyValue.y = y;
+  }
+
+  /** Drop every held input. Called when the page loses focus/visibility
+   *  so a missed pointerup/keyup can never leave a direction stuck. */
+  public resetAllInput(): void {
+    this.keys.clear();
+    this.touch = { jump: false, attack: false, special: false, shield: false, grab: false };
+    this.joyValue = { x: 0, y: 0 };
+    this.camDragging = false;
   }
 
   public setTouchButton(key: 'jump' | 'attack' | 'special' | 'shield' | 'grab', pressed: boolean): void {
@@ -721,7 +903,18 @@ export class GameEngine implements GameHost {
     this.renderer.domElement.addEventListener('pointerdown', this.handlePointerDown);
     window.addEventListener('pointermove', this.handlePointerMove);
     window.addEventListener('pointerup', this.handlePointerUp);
+    window.addEventListener('pointercancel', this.handlePointerUp);
+    window.addEventListener('blur', this.handleBlur);
+    document.addEventListener('visibilitychange', this.handleVisibility);
   }
+
+  private handleBlur = (): void => {
+    this.resetAllInput();
+  };
+
+  private handleVisibility = (): void => {
+    if (document.hidden) this.resetAllInput();
+  };
 
   public dispose(): void {
     this.disposed = true;
@@ -733,6 +926,9 @@ export class GameEngine implements GameHost {
     this.renderer.domElement.removeEventListener('pointerdown', this.handlePointerDown);
     window.removeEventListener('pointermove', this.handlePointerMove);
     window.removeEventListener('pointerup', this.handlePointerUp);
+    window.removeEventListener('pointercancel', this.handlePointerUp);
+    window.removeEventListener('blur', this.handleBlur);
+    document.removeEventListener('visibilitychange', this.handleVisibility);
     this.sound.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentElement === this.container) {
@@ -883,6 +1079,15 @@ export class GameEngine implements GameHost {
       return;
     }
 
+    if (this.netRole === 'guest') {
+      // Host simulates; we only mirror its state and animate locally.
+      this.mirrorNetTargets(delta);
+      this.player.animate(delta);
+      this.cpu.animate(delta);
+      this.updateCamera(delta);
+      return;
+    }
+
     const input = this.readPlayerInput();
     if (input.attack && this.player.heldItem !== '' && !this.player.grabbing) {
       this.useHeldItem(this.player, this.cpu);
@@ -891,22 +1096,52 @@ export class GameEngine implements GameHost {
     }
     this.player.step(fdelta, input.move, input.jump, input.attack, input.special, this.cpu, input.extra);
 
-    this.updateAi(fdelta);
-    if (this.aiAttack && this.cpu.heldItem !== '' && !this.cpu.grabbing) {
-      this.useHeldItem(this.cpu, this.player);
-      this.aiAttack = false;
-      this.aiAttackHeld = false;
+    if (this.netRole === 'host') {
+      const r = this.remoteInput;
+      const grabPressed = r.grab && !this.prevRemote.grab;
+      const attackPressed = r.attack && !this.prevRemote.attack;
+      if (attackPressed && this.cpu.heldItem !== '' && !this.cpu.grabbing) {
+        this.useHeldItem(this.cpu, this.player);
+      }
+      this.cpu.step(
+        fdelta,
+        new THREE.Vector3(clamp(r.x, -1, 1), 0, 0),
+        r.jump && !this.prevRemote.jump,
+        attackPressed && !grabPressed && this.cpu.heldItem === '',
+        r.special && !this.prevRemote.special,
+        this.player,
+        {
+          shieldHeld: r.shield,
+          shieldPressed: r.shield && !this.prevRemote.shield,
+          attackHeld: r.attack && !r.shield,
+          grabPressed,
+          specialUp: r.y < -0.42,
+          dropThrough: r.y > 0.62,
+          jumpHeld: r.jump,
+          fastFall: r.y > 0.55,
+          diX: clamp(r.x, -1, 1),
+          diY: clamp(r.y, -1, 1),
+        },
+      );
+      this.prevRemote = { jump: r.jump, attack: r.attack, special: r.special, shield: r.shield, grab: r.grab };
+    } else {
+      this.updateAi(fdelta);
+      if (this.aiAttack && this.cpu.heldItem !== '' && !this.cpu.grabbing) {
+        this.useHeldItem(this.cpu, this.player);
+        this.aiAttack = false;
+        this.aiAttackHeld = false;
+      }
+      this.cpu.step(fdelta, this.aiMove, this.aiJump, this.aiAttack, this.aiSpecial, this.player, {
+        shieldHeld: this.aiShieldHeld,
+        shieldPressed: this.aiShieldPressed,
+        attackHeld: this.aiAttackHeld,
+        grabPressed: this.aiGrab,
+        specialUp: this.aiSpecialUp,
+        dropThrough: false,
+        jumpHeld: this.aiJump,
+        fastFall: false,
+      });
     }
-    this.cpu.step(fdelta, this.aiMove, this.aiJump, this.aiAttack, this.aiSpecial, this.player, {
-      shieldHeld: this.aiShieldHeld,
-      shieldPressed: this.aiShieldPressed,
-      attackHeld: this.aiAttackHeld,
-      grabPressed: this.aiGrab,
-      specialUp: this.aiSpecialUp,
-      dropThrough: false,
-      jumpHeld: this.aiJump,
-      fastFall: false,
-    });
 
     this.separateFighters();
     this.updateItems(fdelta);
@@ -1099,7 +1334,8 @@ export class GameEngine implements GameHost {
     toPlayer.y = 0;
     const dist = toPlayer.length();
     const radial = Math.hypot(cpu.position.x, cpu.position.z);
-    const offstage = radial > ARENA_RADIUS + 0.4 || cpu.position.y < -1.5;
+    const stageHalf = Math.max(...this.platforms.map((p) => Math.abs(p.centerX) + p.radius));
+    const offstage = Math.abs(cpu.position.x) > stageHalf + 0.4 || cpu.position.y < -1.5;
 
     if (cpu.finalReady && dist < 8.5 && cpu.onGround) {
       this.aiSpecial = true;
@@ -1153,7 +1389,7 @@ export class GameEngine implements GameHost {
 
     if (dist > 1.55) {
       this.aiMove = toPlayer.length() > 0.05 ? toPlayer.normalize() : new THREE.Vector3();
-      if (radial > ARENA_RADIUS - 1.2 && Math.hypot(player.position.x, player.position.z) > ARENA_RADIUS) {
+      if (Math.abs(cpu.position.x) > stageHalf - 1.2 && Math.abs(player.position.x) > stageHalf) {
         this.aiMove.set(-Math.sign(cpu.position.x || 1), 0, 0);
       }
       if (dist < 4.2 && cpu.onGround && Math.random() < (player.percent > 70 ? 0.16 : 0.05)) {
@@ -1225,9 +1461,11 @@ export class GameEngine implements GameHost {
       this.showBannerText(
         this.currentStage === 'banana'
           ? '¡AL RÍO! +6%'
-          : this.currentStage === 'colinas'
-            ? '¡RESCATE! +6%'
-            : '¡DE VUELTA! +6%',
+          : this.currentStage === 'playa'
+            ? '¡AL AGUA! +6%'
+            : this.currentStage === 'colinas' || this.currentStage === 'colina'
+              ? '¡RESCATE! +6%'
+              : '¡DE VUELTA! +6%',
         0.8,
       );
     }
@@ -1306,6 +1544,12 @@ export class GameEngine implements GameHost {
         this.overAction = 'retry_level';
       }
       this.overSecondaryText = 'Cambiar luchador';
+    } else if (this.gameMode === 'versus') {
+      this.overTitle = `¡GANA ${winner.displayName.toUpperCase()}!`;
+      this.overSubtitle = winner === this.player ? '¡Has ganado en tu dispositivo!' : 'El otro dispositivo gana esta vez.';
+      this.overPrimaryText = 'Revancha';
+      this.overAction = 'rematch';
+      this.overSecondaryText = 'Salir de la sala';
     } else {
       this.overTitle = `¡GANA ${winner.displayName.toUpperCase()}!`;
       this.overSubtitle = '';

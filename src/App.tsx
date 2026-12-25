@@ -2,7 +2,17 @@ import React, { useEffect, useRef, useState } from 'react';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { TouchControls } from './components/TouchControls';
 import { GameEngine } from './game/engine';
-import { CHAR_NAMES, CHAR_ORDER, type FighterHudState, type GameSnapshot } from './game/types';
+import { NetSession, normalizeRoomCode, type NetMessage } from './game/net';
+import {
+  CHAR_NAMES,
+  CHAR_ORDER,
+  STAGE_NAMES,
+  STAGE_ORDER,
+  type CharId,
+  type FighterHudState,
+  type GameSnapshot,
+  type StageId,
+} from './game/types';
 
 function percentColor(percent: number): string {
   const t = Math.max(0, Math.min(1, percent / 130));
@@ -159,22 +169,196 @@ const OffscreenIndicator: React.FC<{ fighter: FighterHudState }> = ({ fighter })
   );
 };
 
+type NetPhase = 'off' | 'creating' | 'waiting' | 'joining' | 'lobby' | 'fighting';
+
 export function App() {
   const mountRef = useRef<HTMLDivElement>(null);
   const engineRef = useRef<GameEngine | null>(null);
   const [snap, setSnap] = useState<GameSnapshot | null>(null);
   const [lockHint, setLockHint] = useState(false);
+  const [stageSel, setStageSel] = useState<StageId>('colina');
+
+  // --- Two-device versus state ---
+  const netRef = useRef<NetSession | null>(null);
+  const [netPhase, setNetPhase] = useState<NetPhase>('off');
+  const [netRole, setNetRole] = useState<'host' | 'guest' | null>(null);
+  const [roomCode, setRoomCode] = useState('');
+  const [joinCode, setJoinCode] = useState('');
+  const [myChar, setMyChar] = useState<CharId>('papita');
+  const [remoteChar, setRemoteChar] = useState<CharId | null>(null);
+  const [netStage, setNetStage] = useState<StageId>('colina');
+  const [netMsg, setNetMsg] = useState('');
+  const netStateRef = useRef({ myChar, remoteChar, netStage, netRole, netPhase });
+  netStateRef.current = { myChar, remoteChar, netStage, netRole, netPhase };
 
   useEffect(() => {
     const el = mountRef.current;
     if (!el) return;
     const engine = new GameEngine(el, setSnap);
     engineRef.current = engine;
+    // Test/debug hook (also handy from the browser console).
+    (window as unknown as { __sps?: unknown }).__sps = { engine, getNet: () => netRef.current };
+    const sala = new URLSearchParams(window.location.search).get('sala');
+    if (sala) setJoinCode(normalizeRoomCode(sala));
     return () => {
       engine.dispose();
       engineRef.current = null;
+      netRef.current?.destroy();
     };
   }, []);
+
+  const leaveNet = (message = '') => {
+    netRef.current?.send({ t: 'bye' });
+    netRef.current?.destroy();
+    netRef.current = null;
+    setNetPhase('off');
+    setNetRole(null);
+    setRemoteChar(null);
+    setRoomCode('');
+    setNetMsg(message);
+    engineRef.current?.backToMenu();
+  };
+
+  const startNetFight = (hostChar: CharId, guestChar: CharId, stage: StageId) => {
+    const role = netStateRef.current.netRole;
+    if (!role) return;
+    setNetPhase('fighting');
+    engineRef.current?.startVersus(
+      role === 'host' ? hostChar : guestChar,
+      role === 'host' ? guestChar : hostChar,
+      stage,
+      role,
+    );
+  };
+
+  const handleNetMessage = (msg: NetMessage) => {
+    const st = netStateRef.current;
+    switch (msg.t) {
+      case 'hello':
+      case 'char':
+        setRemoteChar(msg.char);
+        if (st.netRole === 'host') {
+          netRef.current?.send({ t: 'char', char: st.myChar });
+          netRef.current?.send({ t: 'stage', stage: st.netStage });
+        }
+        break;
+      case 'stage':
+        setNetStage(msg.stage);
+        break;
+      case 'start':
+        startNetFight(msg.hostChar, msg.guestChar, msg.stage);
+        break;
+      case 'input':
+        engineRef.current?.setRemoteInput(msg.input);
+        break;
+      case 'state':
+        engineRef.current?.applyNetState(msg.state);
+        break;
+      case 'rematch':
+        if (st.netRole === 'host' && st.remoteChar) {
+          netRef.current?.send({ t: 'start', hostChar: st.myChar, guestChar: st.remoteChar, stage: st.netStage });
+          startNetFight(st.myChar, st.remoteChar, st.netStage);
+        }
+        break;
+      case 'bye':
+        leaveNet('El otro dispositivo salió de la sala.');
+        break;
+    }
+  };
+
+  const makeNet = () =>
+    new NetSession({
+      onMessage: handleNetMessage,
+      onConnected: () => {
+        setNetPhase((ph) => (ph === 'waiting' || ph === 'joining' ? 'lobby' : ph));
+        setNetMsg('¡Conectados! Elegid personaje y a luchar.');
+        netRef.current?.send({ t: 'hello', char: netStateRef.current.myChar });
+      },
+      onDisconnected: (reason) => {
+        if (netStateRef.current.netPhase !== 'off') leaveNet(reason);
+      },
+      onError: (reason) => setNetMsg(reason),
+    });
+
+  const createRoom = async () => {
+    engineRef.current?.unlockAudio();
+    setNetMsg('');
+    setNetPhase('creating');
+    setNetRole('host');
+    netStateRef.current.netRole = 'host';
+    const net = makeNet();
+    netRef.current = net;
+    try {
+      const code = await net.host();
+      setRoomCode(code);
+      setNetPhase('waiting');
+      setNetMsg('Dile el código al otro dispositivo o pásale el enlace.');
+    } catch (e) {
+      setNetPhase('off');
+      setNetRole(null);
+      setNetMsg(e instanceof Error ? e.message : 'No se pudo crear la sala.');
+    }
+  };
+
+  const joinRoom = async () => {
+    const code = normalizeRoomCode(joinCode);
+    if (code.length < 4) {
+      setNetMsg('Escribe el código de la sala (5 letras/números).');
+      return;
+    }
+    engineRef.current?.unlockAudio();
+    setNetMsg('');
+    setNetPhase('joining');
+    setNetRole('guest');
+    netStateRef.current.netRole = 'guest';
+    const net = makeNet();
+    netRef.current = net;
+    try {
+      await net.join(code);
+      setRoomCode(code);
+      setNetPhase('lobby');
+    } catch (e) {
+      setNetPhase('off');
+      setNetRole(null);
+      setNetMsg(e instanceof Error ? e.message : 'No se pudo unir a la sala.');
+    }
+  };
+
+  const pickMyChar = (cid: CharId) => {
+    setMyChar(cid);
+    netStateRef.current.myChar = cid;
+    netRef.current?.send({ t: 'char', char: cid });
+  };
+
+  const pickNetStage = (stage: StageId) => {
+    setNetStage(stage);
+    netStateRef.current.netStage = stage;
+    if (netStateRef.current.netRole === 'host') netRef.current?.send({ t: 'stage', stage });
+  };
+
+  const hostStartFight = () => {
+    const st = netStateRef.current;
+    if (st.netRole !== 'host' || !st.remoteChar) return;
+    netRef.current?.send({ t: 'start', hostChar: st.myChar, guestChar: st.remoteChar, stage: st.netStage });
+    startNetFight(st.myChar, st.remoteChar, st.netStage);
+  };
+
+  // Guest -> host controls; host -> guest authoritative state.
+  useEffect(() => {
+    if (netPhase !== 'fighting' || !netRole) return;
+    const id = window.setInterval(() => {
+      const engine = engineRef.current;
+      const net = netRef.current;
+      if (!engine || !net) return;
+      if (netRole === 'guest') {
+        net.send({ t: 'input', input: engine.currentInputState() });
+      } else {
+        const state = engine.serializeNetState();
+        if (state) net.send({ t: 'state', state });
+      }
+    }, netRef.current?.transport === 'relay' ? (netRole === 'guest' ? 66 : 100) : netRole === 'guest' ? 33 : 50);
+    return () => window.clearInterval(id);
+  }, [netPhase, netRole]);
 
   return (
     <div style={{ position: 'relative', width: '100vw', height: '100vh', overflow: 'hidden', background: '#73bff2' }}>
@@ -220,6 +404,15 @@ export function App() {
             {snap.muted ? 'Sonido: OFF' : 'Sonido: ON'}
           </button>
           {snap.state === 'menu' && <PWAInstallButton />}
+          {snap.state === 'fight' && snap.gameMode === 'versus' && (
+            <button
+              type="button"
+              onClick={() => leaveNet('')}
+              style={{ ...menuBtnStyle, padding: '7px 16px', fontSize: 16, opacity: 0.92, minWidth: 146, background: 'rgba(120, 30, 30, 0.92)' }}
+            >
+              Salir de la sala
+            </button>
+          )}
           {snap.state === 'fight' && (
             <div style={{ color: 'rgba(255,255,255,0.88)', fontSize: 13, fontWeight: 700, ...outlineText }}>
               Arrastra: cámara · C: vista
@@ -430,6 +623,7 @@ export function App() {
             justifyContent: 'center',
             zIndex: 40,
             padding: 16,
+            overflowY: 'auto',
           }}
         >
           <div
@@ -540,6 +734,202 @@ export function App() {
               ))}
             </div>
 
+            {snap.gameMode === 'single' && (
+              <div style={{ width: '100%', textAlign: 'center' }}>
+                <div style={{ color: '#ffe666', fontWeight: 900, fontSize: 'clamp(14px, 2vw, 20px)', ...outlineText }}>
+                  Escenario
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'center', marginTop: 8 }}>
+                  {STAGE_ORDER.map((sid) => (
+                    <button
+                      key={sid}
+                      type="button"
+                      onClick={() => {
+                        setStageSel(sid);
+                        engineRef.current?.setSelectedStage(sid);
+                      }}
+                      style={{
+                        ...menuBtnStyle,
+                        fontSize: 'clamp(12px, 1.7vw, 16px)',
+                        padding: '8px 14px',
+                        background: stageSel === sid ? 'rgba(196, 120, 20, 0.95)' : 'rgba(26, 41, 87, 0.92)',
+                        borderColor: stageSel === sid ? '#ffffff' : '#ffd940',
+                      }}
+                    >
+                      {STAGE_NAMES[sid]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Two-device versus */}
+            <div
+              style={{
+                width: '100%',
+                background: 'rgba(8, 16, 44, 0.72)',
+                border: '2px solid rgba(102, 242, 163, 0.75)',
+                borderRadius: 18,
+                padding: '14px 16px',
+                textAlign: 'center',
+              }}
+            >
+              <div style={{ color: '#66f2a3', fontWeight: 900, fontSize: 'clamp(16px, 2.4vw, 24px)', ...outlineText }}>
+                2 dispositivos: lucha contra otra persona
+              </div>
+              {netPhase === 'off' && (
+                <>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'center', marginTop: 12 }}>
+                    <button
+                      type="button"
+                      onClick={createRoom}
+                      style={{ ...menuBtnStyle, background: 'rgba(24, 108, 64, 0.95)', borderColor: '#66f2a3', fontSize: 'clamp(15px, 2.1vw, 21px)' }}
+                    >
+                      Crear sala
+                    </button>
+                    <input
+                      value={joinCode}
+                      onChange={(e) => setJoinCode(normalizeRoomCode(e.target.value))}
+                      placeholder="CÓDIGO"
+                      autoCapitalize="characters"
+                      autoCorrect="off"
+                      style={{
+                        width: 130,
+                        borderRadius: 14,
+                        border: '3px solid #ffd940',
+                        padding: '10px 12px',
+                        fontSize: 20,
+                        fontWeight: 900,
+                        textAlign: 'center',
+                        letterSpacing: 3,
+                        textTransform: 'uppercase',
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={joinRoom}
+                      style={{ ...menuBtnStyle, fontSize: 'clamp(15px, 2.1vw, 21px)' }}
+                    >
+                      Unirse
+                    </button>
+                  </div>
+                  <div style={{ color: '#d9f7e6', fontSize: 'clamp(12px, 1.7vw, 16px)', fontWeight: 700, marginTop: 10 }}>
+                    Uno crea la sala y le pasa el código al otro. Cada uno elige su personaje en su dispositivo.
+                  </div>
+                </>
+              )}
+              {(netPhase === 'creating' || netPhase === 'joining') && (
+                <div style={{ color: '#fff', fontWeight: 800, marginTop: 12, fontSize: 18 }}>
+                  {netPhase === 'creating' ? 'Creando sala…' : 'Uniéndote a la sala…'}
+                </div>
+              )}
+              {(netPhase === 'waiting' || netPhase === 'lobby') && (
+                <>
+                  <div style={{ color: '#ffffff', fontWeight: 900, fontSize: 'clamp(20px, 3.4vw, 34px)', marginTop: 8, letterSpacing: 4 }}>
+                    Sala: {roomCode}
+                  </div>
+                  {netRole === 'host' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const url = `${window.location.origin}${window.location.pathname}?sala=${roomCode}`;
+                        if (navigator.share) {
+                          navigator.share({ title: 'Super Papita Smash', text: `Únete a mi sala: ${roomCode}`, url }).catch(() => undefined);
+                        } else if (navigator.clipboard) {
+                          navigator.clipboard.writeText(url).then(
+                            () => setNetMsg('Enlace copiado: pégaselo al otro dispositivo.'),
+                            () => setNetMsg(url),
+                          );
+                        }
+                      }}
+                      style={{ ...menuBtnStyle, marginTop: 8, fontSize: 15, padding: '8px 16px' }}
+                    >
+                      Compartir enlace de la sala
+                    </button>
+                  )}
+                  <div style={{ color: '#ffe666', fontWeight: 900, marginTop: 14, fontSize: 'clamp(14px, 2vw, 19px)' }}>
+                    Tu personaje{remoteChar ? ` · Rival: ${CHAR_NAMES[remoteChar]}` : ' · esperando al otro dispositivo…'}
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'center', marginTop: 8 }}>
+                    {CHAR_ORDER.map((cid) => (
+                      <button
+                        key={cid}
+                        type="button"
+                        onClick={() => pickMyChar(cid)}
+                        style={{
+                          ...menuBtnStyle,
+                          fontSize: 'clamp(13px, 1.9vw, 18px)',
+                          padding: '10px 14px',
+                          background: myChar === cid ? 'rgba(196, 120, 20, 0.95)' : 'rgba(26, 41, 87, 0.92)',
+                          borderColor: myChar === cid ? '#ffffff' : '#ffd940',
+                        }}
+                      >
+                        {CHAR_NAMES[cid]}
+                      </button>
+                    ))}
+                  </div>
+                  <div style={{ color: '#ffe666', fontWeight: 900, marginTop: 14, fontSize: 'clamp(14px, 2vw, 19px)' }}>
+                    Escenario{netRole === 'guest' ? ' (lo elige quien creó la sala)' : ''}: {STAGE_NAMES[netStage]}
+                  </div>
+                  {netRole === 'host' && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'center', marginTop: 8 }}>
+                      {STAGE_ORDER.map((sid) => (
+                        <button
+                          key={sid}
+                          type="button"
+                          onClick={() => pickNetStage(sid)}
+                          style={{
+                            ...menuBtnStyle,
+                            fontSize: 'clamp(12px, 1.7vw, 16px)',
+                            padding: '8px 14px',
+                            background: netStage === sid ? 'rgba(196, 120, 20, 0.95)' : 'rgba(26, 41, 87, 0.92)',
+                            borderColor: netStage === sid ? '#ffffff' : '#ffd940',
+                          }}
+                        >
+                          {STAGE_NAMES[sid]}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'center', marginTop: 16 }}>
+                    {netRole === 'host' ? (
+                      <button
+                        type="button"
+                        disabled={!remoteChar}
+                        onClick={hostStartFight}
+                        style={{
+                          ...menuBtnStyle,
+                          background: remoteChar ? 'rgba(196, 60, 20, 0.97)' : 'rgba(60, 66, 84, 0.9)',
+                          borderColor: '#ffe040',
+                          fontSize: 'clamp(17px, 2.5vw, 25px)',
+                          padding: '14px 30px',
+                          opacity: remoteChar ? 1 : 0.65,
+                        }}
+                      >
+                        {remoteChar ? '¡A LUCHAR!' : 'Esperando al otro…'}
+                      </button>
+                    ) : (
+                      <div style={{ color: '#d9f7e6', fontWeight: 800, fontSize: 17, alignSelf: 'center' }}>
+                        {remoteChar ? 'Esperando a que empiece la lucha…' : 'Conectando…'}
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => leaveNet('')}
+                      style={{ ...menuBtnStyle, background: 'rgba(120, 30, 30, 0.92)', fontSize: 16 }}
+                    >
+                      Salir de la sala
+                    </button>
+                  </div>
+                </>
+              )}
+              {netMsg && (
+                <div style={{ color: '#ffe066', fontWeight: 800, marginTop: 12, fontSize: 'clamp(13px, 1.9vw, 17px)', ...outlineText }}>
+                  {netMsg}
+                </div>
+              )}
+            </div>
+
             <div
               style={{
                 color: '#ebf5ff',
@@ -586,14 +976,27 @@ export function App() {
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, justifyContent: 'center', marginTop: 12 }}>
             <button
               type="button"
-              onClick={() => engineRef.current?.onOverPrimary()}
+              onClick={() => {
+                if (snap.gameMode === 'versus' && netRole) {
+                  if (netRole === 'host') hostStartFight();
+                  else {
+                    netRef.current?.send({ t: 'rematch' });
+                    setNetMsg('Revancha pedida…');
+                  }
+                } else {
+                  engineRef.current?.onOverPrimary();
+                }
+              }}
               style={{ ...menuBtnStyle, fontSize: 'clamp(18px, 2.6vw, 30px)', minWidth: 260, padding: '16px 28px' }}
             >
               {snap.overPrimaryText}
             </button>
             <button
               type="button"
-              onClick={() => engineRef.current?.backToMenu()}
+              onClick={() => {
+                if (snap.gameMode === 'versus' && netRole) leaveNet('');
+                else engineRef.current?.backToMenu();
+              }}
               style={{ ...menuBtnStyle, fontSize: 'clamp(18px, 2.6vw, 30px)', minWidth: 260, padding: '16px 28px' }}
             >
               {snap.overSecondaryText}

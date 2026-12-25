@@ -61,7 +61,7 @@ function sampleWave(phase: number, wave: WaveType): number {
 }
 
 // 6 completely original 8-bar chiptune themes tailored to each stage
-const STAGE_MUSIC: Record<StageId, StageMusicDef> = {
+const STAGE_MUSIC_BASE: Record<Exclude<StageId, 'colina' | 'playa' | 'ruinas'>, StageMusicDef> = {
   // Jungle Japes — upbeat sunny island groove
   banana: {
     bpm: 138,
@@ -260,6 +260,13 @@ const STAGE_MUSIC: Record<StageId, StageMusicDef> = {
     ].map((c) => c.map(note)),
     drumPattern: 'K.hS K.hK K.hS Khhk',
   },
+};
+
+const STAGE_MUSIC: Record<StageId, StageMusicDef> = {
+  ...STAGE_MUSIC_BASE,
+  colina: { ...STAGE_MUSIC_BASE.colinas, bpm: 134 },
+  playa: { ...STAGE_MUSIC_BASE.banana, bpm: 126 },
+  ruinas: { ...STAGE_MUSIC_BASE.papita, bpm: 104 },
 };
 
 export class SoundEngine {

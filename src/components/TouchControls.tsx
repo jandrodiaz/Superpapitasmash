@@ -35,9 +35,71 @@ export const TouchControls: React.FC<TouchControlsProps> = ({ onJoystick, onButt
     grab: new Set(),
   });
 
+  // Latest callbacks, so window-level release handlers never go stale.
+  const cbRef = useRef({ onJoystick, onButton });
+  cbRef.current = { onJoystick, onButton };
+
   useEffect(() => {
     const isTouch = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
     setVisible(isTouch);
+  }, []);
+
+  // --- Stuck-control guard -------------------------------------------------
+  // Bug: if the pointerup for the stick was ever lost (iOS gesture/call
+  // interruption, switching stick<->dpad mid-hold unmounting the element,
+  // pointer capture dropped), leftPointerId stayed set forever: the last
+  // direction (e.g. left) kept applying and every new touch on the stick
+  // was ignored, so the fighter could not move. Fixes: release on any
+  // window pointerup/cancel, on blur/hide, on lostpointercapture, when
+  // toggling pad mode, and let a fresh touch take over the stick.
+  useEffect(() => {
+    const releasePointer = (pointerId: number) => {
+      if (leftPointerId.current === pointerId) {
+        leftPointerId.current = null;
+        setJoyActive(false);
+        setKnobOffset({ x: 0, y: 0 });
+        setDpadDir({ x: 0, y: 0 });
+        cbRef.current.onJoystick(0, 0);
+      }
+      (Object.keys(btnPointers.current) as TouchButtonKey[]).forEach((key) => {
+        if (btnPointers.current[key].delete(pointerId)) {
+          const isDown = btnPointers.current[key].size > 0;
+          setPressedMap((prev) => ({ ...prev, [key]: isDown }));
+          cbRef.current.onButton(key, isDown);
+        }
+      });
+    };
+    const resetAll = () => {
+      leftPointerId.current = null;
+      setJoyActive(false);
+      setKnobOffset({ x: 0, y: 0 });
+      setDpadDir({ x: 0, y: 0 });
+      cbRef.current.onJoystick(0, 0);
+      (Object.keys(btnPointers.current) as TouchButtonKey[]).forEach((key) => {
+        if (btnPointers.current[key].size > 0) {
+          btnPointers.current[key].clear();
+          cbRef.current.onButton(key, false);
+        }
+      });
+      setPressedMap({});
+    };
+    const onUp = (e: PointerEvent) => releasePointer(e.pointerId);
+    const onVis = () => {
+      if (document.hidden) resetAll();
+    };
+    window.addEventListener('pointerup', onUp, true);
+    window.addEventListener('pointercancel', onUp, true);
+    window.addEventListener('blur', resetAll);
+    window.addEventListener('pagehide', resetAll);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.removeEventListener('pointerup', onUp, true);
+      window.removeEventListener('pointercancel', onUp, true);
+      window.removeEventListener('blur', resetAll);
+      window.removeEventListener('pagehide', resetAll);
+      document.removeEventListener('visibilitychange', onVis);
+      resetAll();
+    };
   }, []);
 
   if (!visible) return null;
@@ -94,9 +156,15 @@ export const TouchControls: React.FC<TouchControlsProps> = ({ onJoystick, onButt
 
   const handleLeftDown = (e: React.PointerEvent) => {
     e.stopPropagation();
-    if (leftPointerId.current !== null) return;
+    e.preventDefault();
+    // A fresh touch always takes over: if a previous pointerup was lost,
+    // the stick must never stay owned by a dead pointer.
     leftPointerId.current = e.pointerId;
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    try {
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    } catch {
+      // capture is a nicety; window handlers still release the stick
+    }
     setJoyActive(true);
     tapHaptic();
     if (padMode === 'stick') updateJoy(e.clientX, e.clientY);
@@ -130,7 +198,12 @@ export const TouchControls: React.FC<TouchControlsProps> = ({ onJoystick, onButt
   const bindBtn = (key: TouchButtonKey) => ({
     onPointerDown: (e: React.PointerEvent) => {
       e.stopPropagation();
-      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      e.preventDefault();
+      try {
+        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      } catch {
+        // ignore: window handlers release the button anyway
+      }
       const wasDown = btnPointers.current[key].size > 0;
       btnPointers.current[key].add(e.pointerId);
       setPressedMap((prev) => ({ ...prev, [key]: true }));
@@ -145,6 +218,10 @@ export const TouchControls: React.FC<TouchControlsProps> = ({ onJoystick, onButt
       e.stopPropagation();
       releaseBtn(key, e.pointerId);
     },
+    onLostPointerCapture: (e: React.PointerEvent) => {
+      releaseBtn(key, e.pointerId);
+    },
+    onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
   });
 
   const deltaGlass: React.CSSProperties = {
@@ -238,7 +315,13 @@ export const TouchControls: React.FC<TouchControlsProps> = ({ onJoystick, onButt
           type="button"
           onPointerDown={(e) => {
             e.stopPropagation();
+            e.preventDefault();
             tapHaptic();
+            leftPointerId.current = null;
+            setJoyActive(false);
+            setKnobOffset({ x: 0, y: 0 });
+            setDpadDir({ x: 0, y: 0 });
+            onJoystick(0, 0);
             setPadMode((m) => (m === 'stick' ? 'dpad' : 'stick'));
           }}
           style={{
@@ -290,6 +373,8 @@ export const TouchControls: React.FC<TouchControlsProps> = ({ onJoystick, onButt
             onPointerMove={handleLeftMove}
             onPointerUp={handleLeftUp}
             onPointerCancel={handleLeftUp}
+            onLostPointerCapture={handleLeftUp}
+            onContextMenu={(e) => e.preventDefault()}
             style={{
               ...deltaGlass,
               width: '100%',
@@ -327,6 +412,8 @@ export const TouchControls: React.FC<TouchControlsProps> = ({ onJoystick, onButt
             onPointerMove={handleLeftMove}
             onPointerUp={handleLeftUp}
             onPointerCancel={handleLeftUp}
+            onLostPointerCapture={handleLeftUp}
+            onContextMenu={(e) => e.preventDefault()}
             style={{
               width: '100%',
               height: '100%',

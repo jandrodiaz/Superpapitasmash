@@ -148,6 +148,107 @@ function createPatrolBrickTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+
+/**
+ * Collision layout per stage. Every entry is a real standable platform
+ * (circle in XZ, `top` = walkable height); the visuals below are drawn
+ * from these same numbers so what you see is what you can stand on.
+ * Sizes/heights differ per stage on purpose: small pot, wide rooftops,
+ * one big hill, broken floors at different heights, etc.
+ */
+export const STAGE_LAYOUTS: Record<StageId, Platform[]> = {
+  // Jungle river: two wide banks, low wooden bridge, high side decks.
+  banana: [
+    { centerX: -7.2, centerZ: 0, radius: 6.2, top: 0.0 },
+    { centerX: 7.2, centerZ: 0, radius: 6.2, top: 0.0 },
+    { centerX: 0, centerZ: 0, radius: 3.4, top: -0.9 },
+    { centerX: -7.2, centerZ: -3.4, radius: 2.4, top: 3.1 },
+    { centerX: 7.2, centerZ: -3.4, radius: 2.4, top: 3.1 },
+  ],
+  // Fabada pot: SMALL stage. Table sides, broth in the middle,
+  // spoon platforms and the pot lid up high.
+  faba: [
+    { centerX: -5.8, centerZ: 0, radius: 4.6, top: 0.0 },
+    { centerX: 5.8, centerZ: 0, radius: 4.6, top: 0.0 },
+    { centerX: 0, centerZ: 0, radius: 3.1, top: -0.85 },
+    { centerX: -5.8, centerZ: 0, radius: 1.9, top: 2.7 },
+    { centerX: 5.8, centerZ: 0, radius: 1.9, top: 2.7 },
+    { centerX: 0, centerZ: 0, radius: 1.6, top: 4.4 },
+  ],
+  // Taqueria rooftops: WIDE stage, street far below, awnings,
+  // plus the moving sombrero platform added as dynamicPlatform.
+  mexican: [
+    { centerX: -8.2, centerZ: 0, radius: 5.4, top: 0.4 },
+    { centerX: 8.2, centerZ: 0, radius: 5.4, top: 0.4 },
+    { centerX: 0, centerZ: 0, radius: 3.2, top: -1.3 },
+    { centerX: -8.2, centerZ: 0, radius: 2.1, top: 3.5 },
+    { centerX: 8.2, centerZ: 0, radius: 2.1, top: 3.5 },
+  ],
+  // Cider house: barrel tops at staggered heights, barrel stack centre.
+  sidra: [
+    { centerX: -6.6, centerZ: 0, radius: 4.9, top: 0.0 },
+    { centerX: 6.6, centerZ: 0, radius: 4.9, top: 0.0 },
+    { centerX: 0, centerZ: 0, radius: 2.7, top: 1.5 },
+    { centerX: -6.6, centerZ: 0, radius: 1.8, top: 3.1 },
+    { centerX: 6.6, centerZ: 0, radius: 1.8, top: 3.1 },
+    { centerX: -11.6, centerZ: 0, radius: 1.5, top: 1.9 },
+    { centerX: 11.6, centerZ: 0, radius: 1.5, top: 1.9 },
+  ],
+  // Mansion hall: marble floors, balconies and the chandelier ring.
+  papita: [
+    { centerX: -7.8, centerZ: 0, radius: 5.7, top: 0.0 },
+    { centerX: 7.8, centerZ: 0, radius: 5.7, top: 0.0 },
+    { centerX: 0, centerZ: 0, radius: 3.4, top: -0.4 },
+    { centerX: -7.8, centerZ: 0, radius: 2.2, top: 3.7 },
+    { centerX: 7.8, centerZ: 0, radius: 2.2, top: 3.7 },
+    { centerX: 0, centerZ: 0, radius: 1.7, top: 5.9 },
+  ],
+  colinas: [
+    { centerX: -7.5, centerZ: 0, radius: 6.2, top: 0.0 },
+    { centerX: 7.5, centerZ: 0, radius: 6.2, top: 0.0 },
+    { centerX: 0, centerZ: 0, radius: 3.6, top: -0.25 },
+    { centerX: -8.6, centerZ: 0, radius: 1.55, top: 2.55 },
+    { centerX: 0.0, centerZ: 0, radius: 1.45, top: 2.15 },
+    { centerX: 8.6, centerZ: 0, radius: 1.55, top: 2.85 },
+    { centerX: 12.2, centerZ: 0, radius: 1.65, top: 2.4 },
+    { centerX: -11.4, centerZ: 0, radius: 2.15, top: 5.75 },
+  ],
+  // The hill: ONE big grassy mound, shoulders at different heights
+  // and climbable tree canopies / bushes (plants you can stand on).
+  colina: [
+    { centerX: 0, centerZ: 0, radius: 8.6, top: 0.0 },
+    { centerX: -9.2, centerZ: 0, radius: 2.7, top: 1.7 },
+    { centerX: 9.2, centerZ: 0, radius: 2.7, top: 2.4 },
+    { centerX: -4.2, centerZ: 0, radius: 2.0, top: 4.7 },
+    { centerX: 4.6, centerZ: 0, radius: 1.8, top: 5.5 },
+    { centerX: 0, centerZ: 0, radius: 1.6, top: 7.4 },
+  ],
+  // Beach: sand banks, sea in the middle, palm crowns, sunshade,
+  // lifeguard tower and boat mast as climbable plants/props.
+  playa: [
+    { centerX: -8.4, centerZ: 0, radius: 5.9, top: 0.0 },
+    { centerX: 8.4, centerZ: 0, radius: 5.9, top: 0.0 },
+    { centerX: 0, centerZ: 0, radius: 3.1, top: -1.5 },
+    { centerX: -8.4, centerZ: 0, radius: 1.9, top: 4.5 },
+    { centerX: 8.4, centerZ: 0, radius: 1.9, top: 4.5 },
+    { centerX: -3.6, centerZ: 0, radius: 1.8, top: 2.9 },
+    { centerX: 3.9, centerZ: 0, radius: 1.5, top: 3.7 },
+    { centerX: 12.4, centerZ: 0, radius: 1.6, top: 3.3 },
+  ],
+  // Ruined building: broken floors at UNEVEN heights, rubble below,
+  // cracked slabs and ivy-covered ledges up to the top beam.
+  ruinas: [
+    { centerX: -8.0, centerZ: 0, radius: 4.7, top: 0.6 },
+    { centerX: 8.0, centerZ: 0, radius: 4.7, top: 1.5 },
+    { centerX: 0, centerZ: 0, radius: 3.1, top: -0.9 },
+    { centerX: -4.6, centerZ: 0, radius: 1.9, top: 3.5 },
+    { centerX: 4.6, centerZ: 0, radius: 1.9, top: 4.5 },
+    { centerX: 0, centerZ: 0, radius: 2.1, top: 6.6 },
+    { centerX: -12.3, centerZ: 0, radius: 1.6, top: 2.7 },
+    { centerX: 12.3, centerZ: 0, radius: 1.6, top: 3.6 },
+  ],
+};
+
 export function buildStage(stageId: StageId, basePlatforms: Platform[]): StageObjects {
   const root = new THREE.Group();
   const clouds: THREE.Group[] = [];
@@ -176,6 +277,9 @@ export function buildStage(stageId: StageId, basePlatforms: Platform[]): StageOb
     mexican: [0x4c4da3, 0xe87b4a, 0xffd07a],
     sidra: [0x3b7d70, 0x8bc2a4, 0xdff0d8],
     colinas: [0x2284f5, 0x61c2ff, 0xdff5ff],
+    colina: [0x2b9be8, 0x7fd0ff, 0xe8fbff],
+    playa: [0x1f9be0, 0x6fd3f2, 0xfff3cf],
+    ruinas: [0x5a5f8c, 0xc98a5e, 0xf2c48d],
   };
   const skyColors: Record<StageId, number> = {
     banana: 0x73bff2,
@@ -184,6 +288,9 @@ export function buildStage(stageId: StageId, basePlatforms: Platform[]): StageOb
     mexican: 0xeb8d54,
     sidra: 0x8ec2a8,
     colinas: 0x5ec0ff,
+    colina: 0x63c8ff,
+    playa: 0x63d2f2,
+    ruinas: 0xb98a6b,
   };
   const fogColors: Record<StageId, number> = {
     banana: 0xaadfff,
@@ -192,6 +299,9 @@ export function buildStage(stageId: StageId, basePlatforms: Platform[]): StageOb
     mexican: 0xf5b178,
     sidra: 0xbadec9,
     colinas: 0xaee3ff,
+    colina: 0xbdeaff,
+    playa: 0xc4f0f7,
+    ruinas: 0xd9b28c,
   };
 
   const [topSky, midSky, botSky] = skyGradients[stageId];
@@ -603,103 +713,307 @@ export function buildStage(stageId: StageId, basePlatforms: Platform[]): StageOb
       root.add(lbl);
     }
   } else if (stageId !== 'colinas') {
-    const themes: Record<Exclude<StageId, 'banana' | 'colinas'>, { top: number; side: number; center: number; plat: number; wall: number }> = {
-      papita: { top: 0x6b4d8c, side: 0x4d336b, center: 0xb81f2e, plat: 0x805733, wall: 0x3d2961 },
-      faba: { top: 0xd99e66, side: 0x9e6642, center: 0x40404d, plat: 0x8c613d, wall: 0xebd9b8 },
-      mexican: { top: 0xf0c273, side: 0xcc9452, center: 0x9e6b3d, plat: 0xb37a47, wall: 0xeb925b },
-      sidra: { top: 0x8c6642, side: 0x6b4d30, center: 0x7a5733, plat: 0x997047, wall: 0x8a877d },
+    // Themed stages: geometry is drawn FROM the collision layout, and each
+    // stage has its own size, heights and climbable props (plants included),
+    // instead of the same banks recoloured.
+    const indoor = stageId === 'papita' || stageId === 'faba' || stageId === 'mexican' || stageId === 'sidra';
+    const wallCols: Partial<Record<StageId, number>> = {
+      papita: 0x3d2961,
+      faba: 0xebd9b8,
+      mexican: 0xeb925b,
+      sidra: 0x8a877d,
     };
-    const th = themes[stageId];
-    const wallMat = new THREE.MeshStandardMaterial({ color: th.wall, roughness: 0.92 });
-    addBox(root, [38, 17, 0.6], [0, 4.5, -9.5], th.wall, [0, 0, 0], wallMat);
-    addBox(root, [44, 0.4, 26], [0, -3.6, -2], th.side);
-
-    for (const side of [-1, 1]) {
-      const bankX = side * 7.2;
-      const bank = addCyl(root, 6.2, 4.8, 3.4, [bankX, -1.75, 0], th.side, [0, 0, 0], 20);
-      bank.scale.set(1, 1, 0.82);
-      const top = addCyl(root, 6.25, 6.05, 0.42, [bankX, -0.18, 0], th.top, [0, 0, 0], 20);
-      top.scale.set(1, 1, 0.82);
-      const rim = new THREE.Mesh(new THREE.TorusGeometry(6.1, 0.16, 6, 28), mat(0xf7f2cc));
-      rim.position.set(bankX, 0.03, 0);
-      rim.rotation.x = Math.PI / 2;
-      rim.scale.set(1, 0.82, 1);
-      root.add(rim);
+    if (indoor) {
+      addBox(root, [40, 18, 0.6], [0, 4.5, -9.5], wallCols[stageId] ?? 0x888888);
+      addBox(root, [46, 0.4, 26], [0, -3.8, -2], 0x6b5638);
     }
 
-    if (stageId === 'faba') {
-      // Giant steaming fabada pot
-      addCyl(root, 3.5, 3.1, 1.5, [0, -1.65, 0], 0x383847, [0, 0, 0], 20);
-      const brothMat = new THREE.MeshStandardMaterial({
-        color: 0xe07428,
-        emissive: 0xbf4d14,
-        emissiveIntensity: 0.25,
-        roughness: 0.35,
-      });
-      addCyl(root, 3.35, 3.35, 0.22, [0, -0.98, 0], 0xe08033, [0, 0, 0], 20, brothMat);
-      for (const sx of [-1, 1]) {
-        const handle = new THREE.Mesh(new THREE.TorusGeometry(0.5, 0.08, 6, 16), mat(0x4d4d5c));
-        handle.position.set(sx * 3.6, -1.3, 0);
-        handle.rotation.y = Math.PI / 2;
-        root.add(handle);
+    const disc = (p: Platform, topCol: number, sideCol: number, bodyH: number, rimCol?: number) => {
+      const body = addCyl(root, p.radius, p.radius * 0.78, bodyH, [p.centerX, p.top - bodyH / 2 - 0.1, p.centerZ], sideCol, [0, 0, 0], 20);
+      body.scale.set(1, 1, 0.82);
+      const cap = addCyl(root, p.radius + 0.06, p.radius, 0.34, [p.centerX, p.top - 0.17, p.centerZ], topCol, [0, 0, 0], 20);
+      cap.scale.set(1, 1, 0.82);
+      if (rimCol !== undefined) {
+        const rim = new THREE.Mesh(new THREE.TorusGeometry(p.radius - 0.05, 0.13, 6, 30), mat(rimCol));
+        rim.position.set(p.centerX, p.top + 0.02, p.centerZ);
+        rim.rotation.x = Math.PI / 2;
+        rim.scale.set(1, 0.82, 1);
+        root.add(rim);
       }
-      for (let i = 0; i < 10; i++) {
-        const a = (i / 10) * Math.PI * 2;
-        addSphere(root, 0.3, [Math.cos(a) * 2.4, -0.82, Math.sin(a) * 1.9], i % 3 !== 0 ? 0xf0dea8 : 0xd13d24, [1, 0.55, 0.85]);
+    };
+    const slab = (p: Platform, col: number, edgeCol: number, thick = 0.42, tilt = 0) => {
+      addBox(root, [p.radius * 1.85, thick, 4.4], [p.centerX, p.top - thick / 2, p.centerZ], col, [0, 0, tilt]);
+      addBox(root, [p.radius * 1.9, 0.14, 4.5], [p.centerX, p.top - 0.07, p.centerZ], edgeCol, [0, 0, tilt]);
+    };
+    const leafTop = (p: Platform, col = 0x2fae4e) => {
+      // A climbable plant canopy: flattened leafy blob whose top is the platform.
+      const blob = addSphere(root, p.radius, [p.centerX, p.top - p.radius * 0.42, p.centerZ], col, [1, 0.42, 0.82]);
+      blob.receiveShadow = true;
+      addSphere(root, p.radius * 0.62, [p.centerX - p.radius * 0.45, p.top - p.radius * 0.3, p.centerZ + 0.5], 0x3ec95e, [1, 0.45, 0.8]);
+      addSphere(root, p.radius * 0.55, [p.centerX + p.radius * 0.5, p.top - p.radius * 0.28, p.centerZ - 0.4], 0x27a047, [1, 0.45, 0.8]);
+    };
+    const trunkTo = (x: number, fromY: number, toY: number, lean = 0) => {
+      const h = Math.max(0.6, toY - fromY);
+      addCyl(root, 0.2, 0.34, h, [x + lean * h * 0.22, fromY + h / 2, -0.4], 0x734d2b, [0, 0, lean * -0.2], 10);
+    };
+
+    basePlatforms.forEach((p, idx) => {
+      const main = idx < 3;
+      switch (stageId) {
+        case 'faba':
+          if (idx === 2) break; // the pot itself is drawn below
+          if (main) disc(p, 0xd99e66, 0x9e6642, 3.2, 0xf7e3bc);
+          else if (idx === 5) {
+            // Pot lid floating up high
+            addCyl(root, p.radius, p.radius * 0.92, 0.3, [p.centerX, p.top - 0.15, p.centerZ], 0x4d4d5c, [0, 0, 0], 20);
+            addSphere(root, 0.34, [p.centerX, p.top + 0.22, p.centerZ], 0xd13d24);
+          } else {
+            // Big serving spoon you can stand on
+            const spoon = addSphere(root, p.radius, [p.centerX, p.top - 0.32, p.centerZ], 0xc9d4e0, [1, 0.22, 0.72]);
+            spoon.receiveShadow = true;
+            addBox(root, [2.6, 0.16, 0.5], [p.centerX + Math.sign(p.centerX) * (p.radius + 1.0), p.top - 0.42, p.centerZ], 0xaebccb, [0, 0, Math.sign(p.centerX) * 0.16]);
+          }
+          break;
+        case 'mexican':
+          if (main && idx < 2) {
+            // Rooftop: building body + terracotta roof slab
+            addBox(root, [p.radius * 1.8, 4.6, 7.5], [p.centerX, p.top - 2.7, p.centerZ - 0.6], idx === 0 ? 0xf2b879 : 0xe89a5e);
+            slab(p, 0xc65f33, 0xe07b45, 0.5);
+            for (let w = -1; w <= 1; w++) {
+              addBox(root, [1.1, 1.5, 0.16], [p.centerX + w * 3.0, p.top - 2.2, p.centerZ + 3.2], 0x5c3a21);
+            }
+          } else if (idx === 2) {
+            slab(p, 0x9e6b3d, 0xb88552, 0.4); // street between rooftops
+          } else {
+            // Striped awning platform
+            for (let i = 0; i < 5; i++) {
+              addBox(root, [p.radius * 0.42, 0.18, 4.2], [p.centerX - p.radius * 0.84 + i * p.radius * 0.42, p.top - 0.09, p.centerZ], i % 2 ? 0xf7f2e6 : 0xe0332e, [0, 0, Math.sign(p.centerX) * 0.05]);
+            }
+            addCyl(root, 0.09, 0.09, 3.0, [p.centerX - p.radius * 0.8, p.top - 1.6, 1.8], 0x734d2b, [0, 0, 0], 8);
+            addCyl(root, 0.09, 0.09, 3.0, [p.centerX + p.radius * 0.8, p.top - 1.6, 1.8], 0x734d2b, [0, 0, 0], 8);
+          }
+          break;
+        case 'sidra':
+          if (main && idx < 2) disc(p, 0xa87c4f, 0x6b4d30, 3.4, 0xd9b98a);
+          else {
+            // Barrel top (centre stack and side barrels)
+            addCyl(root, p.radius, p.radius * 0.94, Math.max(1.2, p.top + 1.6), [p.centerX, p.top - Math.max(1.2, p.top + 1.6) / 2, p.centerZ], 0x8c6138, [0, 0, 0], 18);
+            addCyl(root, p.radius + 0.05, p.radius, 0.3, [p.centerX, p.top - 0.15, p.centerZ], 0xc79a63, [0, 0, 0], 18);
+            const band = new THREE.Mesh(new THREE.TorusGeometry(p.radius * 0.99, 0.07, 6, 24), mat(0x4d4d57));
+            band.position.set(p.centerX, p.top - 0.55, p.centerZ);
+            band.rotation.x = Math.PI / 2;
+            root.add(band);
+          }
+          break;
+        case 'papita':
+          if (main && idx < 2) disc(p, 0x6b4d8c, 0x4d336b, 3.4, 0xd9a640);
+          else if (idx === 2) slab(p, 0xb81f2e, 0xd92e3f, 0.36); // red carpet
+          else if (idx === 5) {
+            // Chandelier ring you can stand on
+            const ring = new THREE.Mesh(new THREE.TorusGeometry(p.radius - 0.25, 0.3, 8, 26), mat(0xd9a640));
+            ring.position.set(p.centerX, p.top - 0.3, p.centerZ);
+            ring.rotation.x = Math.PI / 2;
+            root.add(ring);
+            addCyl(root, p.radius - 0.2, p.radius - 0.2, 0.12, [p.centerX, p.top - 0.06, p.centerZ], 0x8c6a2a, [0, 0, 0], 22);
+            addCyl(root, 0.06, 0.06, 3.4, [p.centerX, p.top + 1.7, p.centerZ], 0x33333d, [0, 0, 0], 8);
+          } else {
+            // Balcony with railing
+            slab(p, 0x805733, 0xa87c4f, 0.4);
+            for (let i = 0; i < 6; i++) {
+              addCyl(root, 0.06, 0.06, 0.85, [p.centerX - p.radius + 0.3 + i * ((p.radius * 2 - 0.6) / 5), p.top + 0.42, 2.05], 0xd9a640, [0, 0, 0], 6);
+            }
+            addBox(root, [p.radius * 2, 0.12, 0.12], [p.centerX, p.top + 0.88, 2.05], 0xd9a640);
+          }
+          break;
+        case 'colina':
+          if (idx === 0) {
+            // One big grassy hill
+            const hill = addSphere(root, p.radius, [p.centerX, p.top - p.radius * 0.52, p.centerZ], 0x3fae4e, [1, 0.52, 0.8]);
+            hill.receiveShadow = true;
+            addSphere(root, p.radius * 0.7, [p.centerX, p.top - p.radius * 0.34, p.centerZ + 1.2], 0x4cc25e, [1, 0.4, 0.75]);
+            addCyl(root, p.radius * 0.82, p.radius * 0.45, 3.4, [p.centerX, p.top - 3.6, p.centerZ], 0x8a613c, [0, 0, 0], 18);
+          } else if (idx < 3) {
+            disc(p, 0x46b856, 0x8a613c, 2.6, 0xbff0a8); // grassy shoulders
+          } else {
+            leafTop(p); // tree canopies / bush tops: plants to climb
+            trunkTo(p.centerX, 0, p.top - 0.4, Math.sign(p.centerX) * 0.4);
+          }
+          break;
+        case 'playa':
+          if (main && idx < 2) disc(p, 0xf7dd9a, 0xe0b96e, 3.0, 0xfff3cf);
+          else if (idx === 2) {
+            const sea = addCyl(root, p.radius + 0.4, p.radius + 0.4, 0.3, [p.centerX, p.top - 0.15, p.centerZ], 0x1f9be0, [0, 0, 0], 22);
+            sea.scale.set(1, 1, 0.9);
+          } else if (idx === 5) {
+            // Sunshade canopy
+            addCyl(root, 0.08, 0.08, 3.2, [p.centerX, p.top - 1.7, p.centerZ], 0xf2f2f2, [0, 0, 0.12], 8);
+            addCyl(root, 0.15, p.radius + 0.25, 0.75, [p.centerX, p.top - 0.32, p.centerZ], 0xff5c5c, [0, 0, 0], 16);
+            addCyl(root, 0.15, p.radius * 0.55, 0.5, [p.centerX, p.top - 0.18, p.centerZ], 0xffffff, [0, 0, 0], 16);
+          } else if (idx === 6) {
+            // Boat mast platform (little crow's nest)
+            addCyl(root, 0.12, 0.16, 5.4, [p.centerX, p.top - 2.9, p.centerZ], 0x8c6138, [0, 0, 0], 10);
+            addCyl(root, p.radius, p.radius * 0.8, 0.55, [p.centerX, p.top - 0.28, p.centerZ], 0xb88552, [0, 0, 0], 16);
+            addBox(root, [1.7, 1.05, 0.08], [p.centerX + 0.85, p.top - 1.25, p.centerZ], 0xffffff, [0, 0, -0.08]);
+          } else if (idx === 7) {
+            // Lifeguard tower
+            for (const dx of [-1.0, 1.0]) {
+              addBox(root, [0.22, 3.6, 0.22], [p.centerX + dx, p.top - 1.9, 1.2], 0xf2f2f2, [0, 0, dx * 0.14]);
+              addBox(root, [0.22, 3.6, 0.22], [p.centerX + dx, p.top - 1.9, -1.2], 0xf2f2f2, [0, 0, dx * 0.14]);
+            }
+            slab(p, 0xff8c42, 0xffb066, 0.4);
+            addBox(root, [2.2, 1.3, 0.14], [p.centerX, p.top + 0.75, -1.9], 0xe0332e);
+          } else {
+            // Palm crown you can stand on
+            trunkTo(p.centerX, 0, p.top - 0.3, Math.sign(p.centerX) * 0.55);
+            leafTop(p, 0x27b35c);
+            for (let i = 0; i < 3; i++) {
+              addSphere(root, 0.24, [p.centerX + (i - 1) * 0.55, p.top - 0.75, 0.7], 0x6b4d29);
+            }
+          }
+          break;
+        case 'ruinas':
+          if (main && idx < 2) {
+            // Broken floor slabs at uneven heights, cracked edges
+            slab(p, 0x9a8b78, 0xb8a88f, 0.7, idx === 0 ? 0.02 : -0.03);
+            addBox(root, [p.radius * 1.55, 3.6, 6.4], [p.centerX, p.top - 2.5, p.centerZ - 0.5], 0x7d6f5c);
+            for (let i = 0; i < 4; i++) {
+              addBox(root, [0.9, 0.5 + (i % 2) * 0.5, 0.9], [p.centerX - p.radius + 0.6 + i * 2.2, p.top + 0.25, -2.6], 0x8c7a63, [0, i * 0.4, 0.08]);
+            }
+          } else if (idx === 2) {
+            disc(p, 0xa89880, 0x7d6f5c, 1.8, 0xcbbfa8); // rubble mound
+          } else if (idx === 5) {
+            slab(p, 0x8c7a63, 0xb8a88f, 0.55, 0.04); // top beam
+            addCyl(root, 0.32, 0.4, 6.4, [p.centerX - 1.7, p.top - 3.4, -1.4], 0xa89880, [0, 0, 0.05], 12);
+            addCyl(root, 0.32, 0.4, 5.2, [p.centerX + 1.8, p.top - 4.0, -1.4], 0xa89880, [0, 0, -0.09], 12);
+            leafTop({ ...p, top: p.top + 0.55, radius: 1.15 }, 0x3f9e4d); // ivy on the beam
+          } else {
+            slab(p, 0x94836c, 0xb3a189, 0.5, Math.sign(p.centerX) * 0.07); // cracked slab
+            leafTop({ ...p, top: p.top + 0.42, radius: p.radius * 0.62 }, 0x35964a); // ivy plant on it
+          }
+          break;
+        default:
+          disc(p, 0xcccccc, 0x888888, 3);
       }
-      // Simmering broth bubbles
-      const bRng = makeSeeded(305);
-      const bubbleMat = new THREE.MeshBasicMaterial({ color: 0xffd199, transparent: true, opacity: 0.7 });
-      for (let i = 0; i < 9; i++) {
-        const b = addSphere(root, 0.14 + bRng() * 0.1, [(bRng() - 0.5) * 4.4, -0.84, (bRng() - 0.5) * 2.6], 0xffd199, [1, 0.6, 1], bubbleMat);
-        bubbles.push({
-          obj: b,
-          baseX: b.position.x,
-          baseY: -0.86,
-          baseZ: b.position.z,
-          baseRotZ: 0,
-          phase: bRng() * Math.PI * 2,
-          speed: 2.2 + bRng() * 1.8,
-          amp: 0.18,
-        });
+    });
+
+    // Extra ambience for the outdoor stages
+    if (stageId === 'colina') {
+      addMotes(0xffe87a, 20, 32, 1, 9, -8, 3, 733);
+      buildOrangeTree(root, [-12.6, 1.2, -3.4]);
+      buildOrangeTree(root, [12.8, 1.6, -3.8]);
+      const rng = makeSeeded(5150);
+      const cols = [0xff738c, 0xffd94d, 0xffffff, 0xbf80ff];
+      for (let i = 0; i < 26; i++) {
+        const fx = (rng() - 0.5) * 15;
+        addSphere(root, 0.13, [fx, 0.12, 2.4 + rng() * 1.6], cols[i % 4]);
+        addCyl(root, 0.02, 0.06, 0.3, [fx + 0.16, 0.15, 2.6 + rng()], 0x2f9e44, [0, 0, (rng() - 0.5) * 0.5], 5);
       }
-      // Warm steam plumes
-      const steamMat = new THREE.MeshBasicMaterial({ color: 0xfff8eb, transparent: true, opacity: 0.42, depthWrite: false });
-      for (let i = 0; i < 10; i++) {
-        const sx = (bRng() - 0.5) * 3.8;
-        const sz = (bRng() - 0.5) * 2.2 - 0.5;
-        const puff = addSphere(root, 0.48 + bRng() * 0.3, [sx, 0.4 + i * 0.45, sz], 0xfff8eb, [1.2, 0.75, 0.9], steamMat);
-        steamPuffs.push({
-          obj: puff,
-          baseX: sx,
-          baseY: -0.2,
-          baseZ: sz,
-          baseRotZ: 0,
-          phase: bRng() * Math.PI * 2,
-          speed: 0.9 + bRng() * 0.6,
-          amp: 3.4,
-        });
-      }
-      addMotes(0xffe1a8, 22, 28, 1.0, 9.5, -7, 3, 412);
-    } else {
       for (let i = 0; i < 7; i++) {
-        addBox(root, [0.92, 0.22, 5.6], [-2.85 + i * 0.95, -1.02, 0], th.center);
+        addBox(root, [0.16, 0.95, 0.16], [-7.5 + i * 2.5, 0.45, -3.9], 0xa87c4f);
       }
-      for (const px of [-2.9, 2.9]) {
-        for (const pz of [-2.4, 2.4]) {
-          addCyl(root, 0.16, 0.2, 1.7, [px, -0.95, pz], th.plat, [0, 0, 0], 10);
+      addBox(root, [15.6, 0.14, 0.14], [0, 0.82, -3.9], 0xb88552);
+    } else if (stageId === 'playa') {
+      addMotes(0xfff0b8, 18, 34, 1, 9, -8, 3, 811);
+      const seaMat = new THREE.MeshStandardMaterial({ color: 0x1593d6, transparent: true, opacity: 0.92, emissive: 0x0d6ea8, emissiveIntensity: 0.35, roughness: 0.25 });
+      addBox(root, [52, 0.25, 17], [0, -2.5, -8], 0x1593d6, [0, 0, 0], seaMat);
+      const rng = makeSeeded(991);
+      for (let i = 0; i < 8; i++) {
+        const strip = addBox(root, [1.1 + rng(), 0.07, 0.36], [(rng() - 0.5) * 6, -1.32, -11 + i * 2.8], 0xe8fbff);
+        riverStrips.push(strip);
+      }
+      // Little boat hull under the mast
+      addBox(root, [4.6, 0.9, 2.0], [3.9, -1.9, 0], 0xd94f3d, [0, 0, 0.05]);
+      addBox(root, [4.9, 0.3, 2.2], [3.9, -1.4, 0], 0xf2e3c2);
+      for (const sx of [-11.5, -5.2, 6.2, 11.8]) {
+        addSphere(root, 0.3, [sx, 0.14, 3.6], 0xffb3c7, [1, 0.55, 0.8]);
+        addSphere(root, 0.22, [sx + 0.7, 0.1, 4.1], 0xffffff, [1, 0.5, 0.8]);
+      }
+      buildPalm(root, [-13.2, 0, -3.2], -1);
+      buildPalm(root, [14.6, 0, -3.6], 1);
+    } else if (stageId === 'ruinas') {
+      addMotes(0xffd9a8, 20, 32, 1, 10, -8, 3, 617);
+      addBox(root, [48, 0.4, 26], [0, -3.9, -2], 0x6e5f4c);
+      // Broken building silhouette behind
+      const sil = 0x6b5b4a;
+      addBox(root, [9, 13, 1.2], [-13, 2.6, -10.5], sil);
+      addBox(root, [7, 9, 1.2], [13.5, 0.6, -10.5], sil);
+      addBox(root, [11, 6, 1.2], [0, -1.2, -11.5], 0x7d6c58);
+      addBox(root, [4.5, 3.2, 1.2], [-8.5, 8.4, -10.5], sil, [0, 0, 0.1]);
+      for (let i = 0; i < 12; i++) {
+        const wx = -16 + (i % 6) * 6.2;
+        const wy = 1.5 + Math.floor(i / 6) * 4.2;
+        addBox(root, [1.7, 2.4, 0.3], [wx, wy, -9.8], 0x2e2a3a);
+      }
+      const rng = makeSeeded(31337);
+      for (let i = 0; i < 16; i++) {
+        const rx = (rng() - 0.5) * 26;
+        addBox(root, [0.5 + rng() * 0.9, 0.4 + rng() * 0.6, 0.6], [rx, -3.4 + rng() * 0.5, 2.8 + rng() * 2], 0x8c7a63, [rng() * 0.4, rng() * 0.8, rng() * 0.4]);
+        if (i % 3 === 0) addSphere(root, 0.42, [rx, -3.1, 3.4], 0x3f9e4d, [1.2, 0.6, 0.9]);
+      }
+      // Ivy climbing the side walls
+      for (const sx of [-12.3, 12.3]) {
+        for (let i = 0; i < 5; i++) {
+          addSphere(root, 0.55, [sx + (i % 2 ? 0.7 : -0.6), 0.4 + i * 0.75, 1.9], i % 2 ? 0x35964a : 0x2c8540, [1.15, 0.7, 0.6]);
         }
       }
     }
 
-    for (const p of basePlatforms.slice(3)) {
-      for (let i = 0; i < 5; i++) {
-        addBox(root, [0.92, 0.2, 3.4], [p.centerX - 1.9 + i * 0.95, p.top - 0.12, p.centerZ], th.plat);
-      }
-      for (const px2 of [-2.0, 2.0]) {
-        addCyl(root, 0.14, 0.18, 3.0, [p.centerX + px2, p.top - 1.65, p.centerZ - 1.3], th.side, [0, 0, 0], 10);
-      }
-    }
+    if (stageId === 'faba') {
+          // Giant steaming fabada pot
+          addCyl(root, 3.5, 3.1, 1.5, [0, -1.65, 0], 0x383847, [0, 0, 0], 20);
+          const brothMat = new THREE.MeshStandardMaterial({
+            color: 0xe07428,
+            emissive: 0xbf4d14,
+            emissiveIntensity: 0.25,
+            roughness: 0.35,
+          });
+          addCyl(root, 3.35, 3.35, 0.22, [0, -0.98, 0], 0xe08033, [0, 0, 0], 20, brothMat);
+          for (const sx of [-1, 1]) {
+            const handle = new THREE.Mesh(new THREE.TorusGeometry(0.5, 0.08, 6, 16), mat(0x4d4d5c));
+            handle.position.set(sx * 3.6, -1.3, 0);
+            handle.rotation.y = Math.PI / 2;
+            root.add(handle);
+          }
+          for (let i = 0; i < 10; i++) {
+            const a = (i / 10) * Math.PI * 2;
+            addSphere(root, 0.3, [Math.cos(a) * 2.4, -0.82, Math.sin(a) * 1.9], i % 3 !== 0 ? 0xf0dea8 : 0xd13d24, [1, 0.55, 0.85]);
+          }
+          // Simmering broth bubbles
+          const bRng = makeSeeded(305);
+          const bubbleMat = new THREE.MeshBasicMaterial({ color: 0xffd199, transparent: true, opacity: 0.7 });
+          for (let i = 0; i < 9; i++) {
+            const b = addSphere(root, 0.14 + bRng() * 0.1, [(bRng() - 0.5) * 4.4, -0.84, (bRng() - 0.5) * 2.6], 0xffd199, [1, 0.6, 1], bubbleMat);
+            bubbles.push({
+              obj: b,
+              baseX: b.position.x,
+              baseY: -0.86,
+              baseZ: b.position.z,
+              baseRotZ: 0,
+              phase: bRng() * Math.PI * 2,
+              speed: 2.2 + bRng() * 1.8,
+              amp: 0.18,
+            });
+          }
+          // Warm steam plumes
+          const steamMat = new THREE.MeshBasicMaterial({ color: 0xfff8eb, transparent: true, opacity: 0.42, depthWrite: false });
+          for (let i = 0; i < 10; i++) {
+            const sx = (bRng() - 0.5) * 3.8;
+            const sz = (bRng() - 0.5) * 2.2 - 0.5;
+            const puff = addSphere(root, 0.48 + bRng() * 0.3, [sx, 0.4 + i * 0.45, sz], 0xfff8eb, [1.2, 0.75, 0.9], steamMat);
+            steamPuffs.push({
+              obj: puff,
+              baseX: sx,
+              baseY: -0.2,
+              baseZ: sz,
+              baseRotZ: 0,
+              phase: bRng() * Math.PI * 2,
+              speed: 0.9 + bRng() * 0.6,
+              amp: 3.4,
+            });
+          }
+          addMotes(0xffe1a8, 22, 28, 1.0, 9.5, -7, 3, 412);
+        }
+    
 
     if (stageId !== 'papita') {
       for (let i = 0; i < 5; i++) {
@@ -1252,6 +1566,9 @@ export function buildStage(stageId: StageId, basePlatforms: Platform[]): StageOb
     mexican: [0xfab873, 0xe87b45, 0xa8432a],
     sidra: [0x9ed1a8, 0x6bad7a, 0x3d8557],
     colinas: [0x6ed473, 0x46ba52, 0x2b943a],
+    colina: [0x8fe08a, 0x4cb85c, 0x2b8a44],
+    playa: [0xa8e6d5, 0x5ec8b8, 0x2b9e94],
+    ruinas: [0xb8a88f, 0x8c7a63, 0x5f5040],
   };
   if (stageId !== 'colinas') {
     const pal = palettes[stageId];

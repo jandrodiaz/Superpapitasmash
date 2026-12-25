@@ -1,8 +1,8 @@
 import type * as THREE from 'three';
 
 export type CharId = 'banana' | 'faba' | 'mexican' | 'sidra' | 'papita';
-export type StageId = CharId | 'colinas';
-export type GameMode = 'arcade' | 'single' | 'demo';
+export type StageId = CharId | 'colinas' | 'colina' | 'playa' | 'ruinas';
+export type GameMode = 'arcade' | 'single' | 'demo' | 'versus';
 export type GameState = 'menu' | 'fight' | 'over';
 export type DemoEvent = 'jab' | 'smash' | 'special' | 'recovery' | 'shield' | 'grab' | 'final';
 
@@ -44,7 +44,22 @@ export const STAGE_NAMES: Record<StageId, string> = {
   sidra: 'el llagar de sidra',
   papita: 'la mansión',
   colinas: 'Colinas de la Patrulla',
+  colina: 'la colina del árbol',
+  playa: 'la playa',
+  ruinas: 'el edificio en ruinas',
 };
+
+export const STAGE_ORDER: StageId[] = [
+  'colina',
+  'playa',
+  'ruinas',
+  'banana',
+  'faba',
+  'mexican',
+  'sidra',
+  'papita',
+  'colinas',
+];
 
 export const ITEM_NAMES: Record<ItemKind, string> = {
   smash_ball: '¡Bola Smash!',
