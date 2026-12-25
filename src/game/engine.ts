@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { SoundEngine } from './audio';
+import { PadManager, type PadState } from './pad';
 import { Fighter } from './fighter';
 import { Projectile, type ProjectileKind } from './projectile';
 import { buildStage, STAGE_LAYOUTS, type StageObjects } from './stages';
@@ -193,6 +194,12 @@ export class GameEngine implements GameHost {
   private scene = new THREE.Scene();
   private camera: THREE.PerspectiveCamera;
   private sound = new SoundEngine();
+  public readonly pad = new PadManager();
+  private padState: PadState = {
+    connected: false, id: '', mapping: '', moveX: 0, moveY: 0,
+    held: { jump: false, attack: false, special: false, shield: false, grab: false, menu: false },
+    anyActivity: false,
+  };
 
   private selectedStage: StageId = 'colina';
   private platforms: Platform[] = [];
@@ -452,6 +459,10 @@ export class GameEngine implements GameHost {
 
   // --------------------------------------------------- public UI actions --
 
+  public getPadState(): PadState {
+    return this.pad.state;
+  }
+
   public unlockAudio(): void {
     this.sound.unlock();
   }
@@ -609,6 +620,7 @@ export class GameEngine implements GameHost {
 
   /** Current local controls as a plain state, for sending to the host. */
   public currentInputState(): NetInputState {
+    this.padState = this.pad.state;
     let x = this.joyValue.x;
     let y = this.joyValue.y;
     let kx = 0;
@@ -622,14 +634,19 @@ export class GameEngine implements GameHost {
       x = kx / len;
       y = ky / len;
     }
+    if (Math.abs(this.padState.moveX) > 0.05 || Math.abs(this.padState.moveY) > 0.05) {
+      x = this.padState.moveX;
+      y = this.padState.moveY;
+    }
+    const ph = this.padState.held;
     return {
       x: clamp(x, -1, 1),
       y: clamp(y, -1, 1),
-      jump: this.keys.has('Space') || this.touch.jump,
-      attack: this.keys.has('KeyJ') || this.keys.has('KeyZ') || this.touch.attack,
-      special: this.keys.has('KeyK') || this.keys.has('KeyX') || this.touch.special,
-      shield: this.keys.has('KeyL') || this.keys.has('ShiftLeft') || this.touch.shield,
-      grab: this.keys.has('KeyU') || this.touch.grab,
+      jump: this.keys.has('Space') || this.touch.jump || ph.jump,
+      attack: this.keys.has('KeyJ') || this.keys.has('KeyZ') || this.touch.attack || ph.attack,
+      special: this.keys.has('KeyK') || this.keys.has('KeyX') || this.touch.special || ph.special,
+      shield: this.keys.has('KeyL') || this.keys.has('ShiftLeft') || this.touch.shield || ph.shield,
+      grab: this.keys.has('KeyU') || this.touch.grab || ph.grab,
     };
   }
 
@@ -929,6 +946,7 @@ export class GameEngine implements GameHost {
     window.removeEventListener('pointercancel', this.handlePointerUp);
     window.removeEventListener('blur', this.handleBlur);
     document.removeEventListener('visibilitychange', this.handleVisibility);
+    this.pad.dispose();
     this.sound.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentElement === this.container) {
@@ -942,6 +960,8 @@ export class GameEngine implements GameHost {
     if (this.disposed) return;
     const dt = Math.min(0.05, Math.max(0, (now - this.lastTime) / 1000));
     this.lastTime = now;
+    this.padState = this.pad.state;
+    if (this.padState.anyActivity) this.unlockAudio();
 
     // 60 Hz fixed physics step
     this.accumulator += dt;
@@ -1211,6 +1231,7 @@ export class GameEngine implements GameHost {
   }
 
   private readPlayerInput() {
+    this.padState = this.pad.state;
     let sx = this.joyValue.x;
     let sy = this.joyValue.y;
 
@@ -1226,26 +1247,17 @@ export class GameEngine implements GameHost {
       sy = ky / len;
     }
 
-    const gp = navigator.getGamepads?.()?.[0];
-    let gpJump = false;
-    let gpAttack = false;
-    let gpSpecial = false;
-    let gpShield = false;
-    let gpGrab = false;
-    if (gp) {
-      const gx = gp.axes[0] ?? 0;
-      const gy = gp.axes[1] ?? 0;
-      if (Math.hypot(gx, gy) > 0.25) {
-        const len = Math.min(1, Math.hypot(gx, gy));
-        const n = Math.hypot(gx, gy);
-        sx = (gx / n) * len;
-        sy = (gy / n) * len;
-      }
-      gpJump = Boolean(gp.buttons[0]?.pressed);
-      gpAttack = Boolean(gp.buttons[2]?.pressed);
-      gpSpecial = Boolean(gp.buttons[1]?.pressed);
-      gpShield = Boolean(gp.buttons[4]?.pressed || gp.buttons[5]?.pressed);
-      gpGrab = Boolean(gp.buttons[3]?.pressed);
+    // Mando físico con asignación configurable (ver pad.ts): stick
+    // izquierdo/cruceta mueven, botones/gatillos/teclas según asignación.
+    const ph = this.padState.held;
+    const gpJump = ph.jump;
+    const gpAttack = ph.attack;
+    const gpSpecial = ph.special;
+    const gpShield = ph.shield;
+    const gpGrab = ph.grab;
+    if (Math.abs(this.padState.moveX) > 0.05 || Math.abs(this.padState.moveY) > 0.05) {
+      sx = this.padState.moveX;
+      sy = this.padState.moveY;
     }
 
     const jumpNow = this.keys.has('Space') || this.touch.jump || gpJump;

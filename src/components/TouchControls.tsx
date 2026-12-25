@@ -5,6 +5,8 @@ export type TouchButtonKey = 'jump' | 'attack' | 'special' | 'shield' | 'grab';
 interface TouchControlsProps {
   onJoystick: (x: number, y: number) => void;
   onButton: (key: TouchButtonKey, pressed: boolean) => void;
+  /** Con mando físico en uso se atenúan; tocar la pantalla los recupera. */
+  dimmed?: boolean;
 }
 
 const DEADZONE = 0.1;
@@ -17,7 +19,7 @@ function tapHaptic(): void {
   }
 }
 
-export const TouchControls: React.FC<TouchControlsProps> = ({ onJoystick, onButton }) => {
+export const TouchControls: React.FC<TouchControlsProps> = ({ onJoystick, onButton, dimmed }) => {
   const [visible, setVisible] = useState(false);
   const [padMode, setPadMode] = useState<'stick' | 'dpad'>('stick');
   const [knobOffset, setKnobOffset] = useState({ x: 0, y: 0 });
@@ -155,6 +157,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({ onJoystick, onButt
   };
 
   const handleLeftDown = (e: React.PointerEvent) => {
+    if (dimmed) return;
     e.stopPropagation();
     e.preventDefault();
     // A fresh touch always takes over: if a previous pointerup was lost,
@@ -197,6 +200,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({ onJoystick, onButt
 
   const bindBtn = (key: TouchButtonKey) => ({
     onPointerDown: (e: React.PointerEvent) => {
+      if (dimmed) return;
       e.stopPropagation();
       e.preventDefault();
       try {
@@ -295,7 +299,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({ onJoystick, onButt
   const clusterSize = 'clamp(162px, 42vh, 232px)';
 
   return (
-    <div style={{ position: 'fixed', inset: 0, pointerEvents: 'none', zIndex: 30 }}>
+    <div data-touch-controls="1" style={{ position: 'fixed', inset: 0, pointerEvents: 'none', zIndex: 30, opacity: dimmed ? 0.16 : 1, transition: 'opacity 250ms ease' }}>
       {/* Delta-style top shoulder bumpers (L = Escudo, R = Agarre) */}
       <div
         style={{

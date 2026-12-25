@@ -3,6 +3,7 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { TouchControls } from './components/TouchControls';
 import { GameEngine } from './game/engine';
 import { NetSession, normalizeRoomCode, type NetMessage } from './game/net';
+import { PAD_ACTIONS, padBindingName, type PadActionId } from './game/pad';
 import {
   CHAR_NAMES,
   CHAR_ORDER,
@@ -178,6 +179,17 @@ export function App() {
   const [lockHint, setLockHint] = useState(false);
   const [stageSel, setStageSel] = useState<StageId>('colina');
 
+  // --- Mando físico ---
+  const [padOpen, setPadOpen] = useState(false);
+  const [padConnected, setPadConnected] = useState(false);
+  const [padToast, setPadToast] = useState('');
+  const [padListening, setPadListening] = useState<PadActionId | null>(null);
+  const [padDimTouch, setPadDimTouch] = useState(false);
+  const [, setDiagTick] = useState(0);
+  const padToastTimer = useRef<number | null>(null);
+  const touchOverrideAt = useRef(0);
+  const prevMenuHeld = useRef(false);
+
   // --- Two-device versus state ---
   const netRef = useRef<NetSession | null>(null);
   const [netPhase, setNetPhase] = useState<NetPhase>('off');
@@ -196,6 +208,16 @@ export function App() {
     if (!el) return;
     const engine = new GameEngine(el, setSnap);
     engineRef.current = engine;
+    engine.pad.setStatusListener((connected) => {
+      setPadConnected(connected);
+      setPadToast(
+        connected
+          ? 'Mando conectado. Stick izquierdo para moverte; asigna botones en «Mando físico».'
+          : 'Mando desconectado.',
+      );
+      if (padToastTimer.current) window.clearTimeout(padToastTimer.current);
+      padToastTimer.current = window.setTimeout(() => setPadToast(''), 3400);
+    });
     // Test/debug hook (also handy from the browser console).
     (window as unknown as { __sps?: unknown }).__sps = { engine, getNet: () => netRef.current };
     const sala = new URLSearchParams(window.location.search).get('sala');
@@ -359,6 +381,92 @@ export function App() {
     }, netRef.current?.transport === 'relay' ? (netRole === 'guest' ? 66 : 100) : netRole === 'guest' ? 33 : 50);
     return () => window.clearInterval(id);
   }, [netPhase, netRole]);
+
+  // Navegación de menús con mando + estado (conectado, atenuar táctiles).
+  useEffect(() => {
+    const focusables = (root: ParentNode): HTMLButtonElement[] =>
+      Array.from(root.querySelectorAll<HTMLButtonElement>('button:not([disabled])')).filter((b) => {
+        if (b.closest('[data-touch-controls]')) return false;
+        const r = b.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      });
+    const setFocus = (el: HTMLElement | null) => {
+      document.querySelectorAll('.pad-focus').forEach((n) => n.classList.remove('pad-focus'));
+      if (el) {
+        el.classList.add('pad-focus');
+        el.focus({ preventScroll: true });
+        el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      }
+    };
+    const moveFocus = (dir: 1 | -1, root: ParentNode) => {
+      const list = focusables(root);
+      if (!list.length) return;
+      const cur = list.indexOf(document.activeElement as HTMLButtonElement);
+      const next = list[(cur + dir + list.length) % list.length] || list[0];
+      setFocus(next);
+    };
+    const id = window.setInterval(() => {
+      const engine = engineRef.current;
+      if (!engine) return;
+      setPadConnected(engine.pad.connected);
+      setPadListening(engine.pad.listening);
+      if (padOpen) setDiagTick((t) => t + 1);
+      setPadDimTouch(
+        engine.pad.connected &&
+          engine.pad.lastActivityAt > touchOverrideAt.current &&
+          performance.now() - engine.pad.lastActivityAt < 6000,
+      );
+      const events = engine.pad.drainNav();
+      const menuHeld = engine.getPadState().held.menu;
+      if (menuHeld && !prevMenuHeld.current && !events.includes('start')) events.push('start');
+      prevMenuHeld.current = menuHeld;
+      for (const ev of events) {
+        if (padOpen) {
+          if (engine.pad.listening) continue;
+          const panel = document.querySelector('[data-pad-panel]');
+          if (ev === 'down' || ev === 'right') moveFocus(1, panel || document);
+          else if (ev === 'up' || ev === 'left') moveFocus(-1, panel || document);
+          else if (ev === 'confirm') {
+            const active = document.activeElement as HTMLButtonElement | null;
+            if (active && panel && panel.contains(active)) active.click();
+            else moveFocus(1, panel || document);
+          } else if (ev === 'cancel' || ev === 'start') {
+            setPadOpen(false);
+          }
+          continue;
+        }
+        if (!snap) continue;
+        if (snap.state === 'menu' || snap.overVisible) {
+          if (ev === 'down' || ev === 'right') moveFocus(1, document);
+          else if (ev === 'up' || ev === 'left') moveFocus(-1, document);
+          else if (ev === 'confirm' || ev === 'start') {
+            const active = document.activeElement as HTMLButtonElement | null;
+            if (active && active.tagName === 'BUTTON' && !active.closest('[data-touch-controls]')) active.click();
+            else moveFocus(1, document);
+          } else if (ev === 'cancel' && snap.overVisible) {
+            if (snap.gameMode === 'versus' && netRole) leaveNet('');
+            else engine.backToMenu();
+          }
+        } else if (snap.state === 'fight' && ev === 'start') {
+          if (snap.gameMode === 'versus' && netRole) leaveNet('');
+          else engine.backToMenu();
+        }
+      }
+    }, 70);
+    return () => window.clearInterval(id);
+    // leaveNet/hostStartFight usan refs y estado actual vía dependencias
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [snap, padOpen, netRole]);
+
+  // Tocar la pantalla recupera los controles táctiles atenuados por el mando.
+  useEffect(() => {
+    const onPointer = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') touchOverrideAt.current = performance.now();
+    };
+    window.addEventListener('pointerdown', onPointer, { passive: true });
+    return () => window.removeEventListener('pointerdown', onPointer);
+  }, []);
+
 
   return (
     <div style={{ position: 'relative', width: '100vw', height: '100vh', overflow: 'hidden', background: '#73bff2' }}>
@@ -574,9 +682,34 @@ export function App() {
       {/* Multitouch controls during fight */}
       {snap && snap.state === 'fight' && (
         <TouchControls
+          dimmed={padDimTouch}
           onJoystick={(x, y) => engineRef.current?.setJoystick(x, y)}
           onButton={(k, pressed) => engineRef.current?.setTouchButton(k, pressed)}
         />
+      )}
+
+      {padToast && (
+        <div
+          style={{
+            position: 'fixed',
+            bottom: 18,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            background: 'rgba(10, 20, 51, 0.92)',
+            border: '2px solid #66f2a3',
+            borderRadius: 14,
+            color: '#eafff2',
+            fontWeight: 800,
+            fontSize: 'clamp(13px, 1.9vw, 17px)',
+            padding: '10px 18px',
+            zIndex: 65,
+            textAlign: 'center',
+            maxWidth: '92vw',
+            pointerEvents: 'none',
+          }}
+        >
+          {padToast}
+        </div>
       )}
 
       {/* Versus splash overlay */}
@@ -682,6 +815,19 @@ export function App() {
                 }}
               >
                 Demo: aprender controles
+              </button>
+              <button
+                type="button"
+                onClick={() => setPadOpen(true)}
+                style={{
+                  ...menuBtnStyle,
+                  background: 'rgba(90, 40, 140, 0.92)',
+                  borderColor: '#c98cff',
+                  fontSize: 'clamp(15px, 2.1vw, 22px)',
+                  minWidth: 'min(250px, 85vw)',
+                }}
+              >
+                Mando físico{padConnected ? ' ✓' : ''}
               </button>
               <button
                 type="button"
@@ -944,10 +1090,161 @@ export function App() {
                 ...outlineText,
               }}
             >
-              Stick/Cruceta o WASD · Espacio salto · J golpe (mantén: smash) · K especial
+              Stick/Cruceta o WASD · Espacio salto · J golpe (mantén: smash) · K especial · Mando: A salto, X golpe, B especial
               <br />
               L escudo (con dirección: esquiva) · U / R agarre · Bola Smash = Final Smash · 3 vidas
             </div>
+          </div>
+        </div>
+      )}
+
+
+      {/* Panel de mando físico: asignación + diagnóstico */}
+      {padOpen && engineRef.current && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(6, 12, 32, 0.72)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 60,
+            padding: 14,
+          }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPadOpen(false);
+          }}
+        >
+          <div
+            data-pad-panel="1"
+            style={{
+              width: 'min(640px, 96vw)',
+              maxHeight: '94vh',
+              overflowY: 'auto',
+              touchAction: 'pan-y',
+              background: 'rgba(10, 20, 51, 0.97)',
+              border: '3px solid #c98cff',
+              borderRadius: 22,
+              padding: '18px 20px',
+              fontFamily: 'system-ui, -apple-system, sans-serif',
+              color: '#fff',
+            }}
+          >
+            <div style={{ fontSize: 'clamp(20px, 3.4vw, 30px)', fontWeight: 900, color: '#ffe040', textAlign: 'center' }}>
+              Mando físico
+            </div>
+            <div style={{ textAlign: 'center', fontWeight: 700, fontSize: 14, marginTop: 6, color: '#d9e6ff' }}>
+              {padConnected
+                ? `Mando conectado: ${engineRef.current.pad.padId.slice(0, 60)}`
+                : 'Sin mando detectado. Pulsa cualquier botón del mando para que el navegador lo reconozca.'}
+            </div>
+            <div style={{ textAlign: 'center', fontSize: 13, marginTop: 4, color: '#b9c9ea' }}>
+              Stick izquierdo o cruceta para moverte. Toca una acción y pulsa el botón o gatillo que quieras.
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 14 }}>
+              {PAD_ACTIONS.map((a) => (
+                <button
+                  key={a.id}
+                  type="button"
+                  data-pad-action={a.id}
+                  onClick={() => {
+                    engineRef.current?.pad.startListen(a.id);
+                    setPadListening(a.id);
+                  }}
+                  style={{
+                    ...menuBtnStyle,
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 12,
+                    fontSize: 'clamp(14px, 2.2vw, 18px)',
+                    padding: '11px 16px',
+                    background: padListening === a.id ? 'rgba(196, 120, 20, 0.97)' : 'rgba(26, 41, 87, 0.92)',
+                  }}
+                >
+                  <span>{a.label}</span>
+                  <span
+                    style={{
+                      background: 'rgba(255,255,255,0.16)',
+                      border: '1.5px solid rgba(255,255,255,0.5)',
+                      borderRadius: 10,
+                      padding: '4px 12px',
+                      fontWeight: 900,
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {padListening === a.id
+                      ? 'Pulsa un botón o gatillo…'
+                      : padBindingName(engineRef.current!.pad.map[a.id])}
+                  </span>
+                </button>
+              ))}
+            </div>
+            <div style={{ display: 'flex', gap: 10, justifyContent: 'center', marginTop: 14, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() => {
+                  engineRef.current?.pad.resetDefaults();
+                  setPadListening(null);
+                  setDiagTick((t) => t + 1);
+                }}
+                style={{ ...menuBtnStyle, fontSize: 15, padding: '9px 18px' }}
+              >
+                Asignación por defecto
+              </button>
+              <button
+                type="button"
+                onClick={() => setPadOpen(false)}
+                style={{ ...menuBtnStyle, fontSize: 15, padding: '9px 18px', background: 'rgba(24, 108, 64, 0.95)', borderColor: '#66f2a3' }}
+              >
+                Cerrar
+              </button>
+            </div>
+            {(() => {
+              const d = engineRef.current!.pad.diagnostic();
+              const chip = (label: string, v: number) => (
+                <span
+                  key={label}
+                  style={{
+                    display: 'inline-block',
+                    margin: '2px 3px',
+                    padding: '2px 8px',
+                    borderRadius: 8,
+                    fontSize: 12,
+                    fontWeight: 800,
+                    background: v > 0.25 ? '#ffe040' : 'rgba(255,255,255,0.12)',
+                    color: v > 0.25 ? '#231a00' : '#d9e6ff',
+                  }}
+                >
+                  {label} {v.toFixed(2)}
+                </span>
+              );
+              return (
+                <div style={{ marginTop: 16, borderTop: '1.5px solid rgba(255,255,255,0.25)', paddingTop: 12 }}>
+                  <div style={{ fontWeight: 900, color: '#c98cff', fontSize: 16 }}>Diagnóstico del mando</div>
+                  <div style={{ fontSize: 12.5, color: '#b9c9ea', marginTop: 4, wordBreak: 'break-word' }}>
+                    {d.connected
+                      ? `${d.id.slice(0, 70)} · mapping: ${d.mapping} · ${d.buttons.length} botones · ${d.axes.length} ejes`
+                      : 'Sin mando detectado. Pulsa cualquier botón del mando.'}
+                  </div>
+                  <div style={{ marginTop: 8 }}>
+                    <span style={{ fontWeight: 800, fontSize: 13 }}>Ejes: </span>
+                    {d.axes.map((v, i) => chip(`A${i}`, v))}
+                  </div>
+                  <div style={{ marginTop: 4 }}>
+                    <span style={{ fontWeight: 800, fontSize: 13 }}>Botones: </span>
+                    {d.buttons.map((v, i) => chip(`B${i}`, v))}
+                  </div>
+                  <div style={{ fontSize: 12.5, color: '#b9c9ea', marginTop: 8 }}>
+                    Última tecla recibida: {d.lastKey || 'ninguna'}
+                  </div>
+                  <div style={{ fontSize: 12.5, color: '#8fa5cc', marginTop: 4 }}>
+                    Aprieta LT y RT: el número que se ponga amarillo es tu gatillo. Si ninguno cambia, revisa el modo de mando de la consola.
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}
