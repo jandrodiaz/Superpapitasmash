@@ -14,6 +14,17 @@
     <meta name="description" content="Juego de peleas 2.5D estilo Smash Bros en 3D con Superbanana, Fabio la Faba, Mexican Bros, Sidra Man y Super Papita." />
     <meta property="og:title" content="Super Papita Smash" />
     <meta property="og:description" content="Juego de peleas 2.5D estilo Smash Bros en 3D con Superbanana, Fabio la Faba, Mexican Bros, Sidra Man y Super Papita." />
+    <style>
+      /* Full-screen game: no double-tap / pinch zoom, no rubber-band scroll.
+         iOS Safari ignores user-scalable=no, so this plus the gesture guards
+         in main.tsx are what actually keep the page at scale 1. */
+      html, body, #root { height: 100%; touch-action: none; overscroll-behavior: none; }
+      body { position: fixed; inset: 0; width: 100%; }
+      canvas { touch-action: none; display: block; }
+      button, input { touch-action: manipulation; }
+      * { -webkit-tap-highlight-color: transparent; }
+      input { user-select: text; -webkit-user-select: text; }
+    </style>
   </head>
   <body style="margin:0;padding:0;overflow:hidden;background:#73bff2;touch-action:none;user-select:none;-webkit-user-select:none;">
     <div id="root"></div>

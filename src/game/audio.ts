@@ -4,19 +4,6 @@ const SAMPLE_RATE = 22050;
 
 type WaveType = 'square' | 'pulse25' | 'tri' | 'saw' | 'sine';
 
-interface StageMusicDef {
-  bpm: number;
-  leadWave: WaveType;
-  harmonyWave: WaveType;
-  bassWave: WaveType;
-  lead: number[];      // 64 eighth notes (8 bars of 4/4)
-  harmony: number[];   // 64 eighth notes
-  bass: number[];      // 32 quarter notes (8 bars)
-  chords: number[][];  // 16 half-bar chords for arpeggiator
-  drumPattern: string; // 32 sixteenth/eighth steps
-  swing: number;
-}
-
 function seededRand(seed: { v: number }): number {
   seed.v = (seed.v * 1664525 + 1013904223) >>> 0;
   return (seed.v / 0xffffffff) * 2 - 1;
@@ -60,214 +47,235 @@ function sampleWave(phase: number, wave: WaveType): number {
   }
 }
 
-// 6 completely original 8-bar chiptune themes tailored to each stage
-const STAGE_MUSIC_BASE: Record<Exclude<StageId, 'colina' | 'playa' | 'ruinas'>, StageMusicDef> = {
-  // Jungle Japes — upbeat sunny island groove
-  banana: {
-    bpm: 138,
-    leadWave: 'pulse25',
-    harmonyWave: 'tri',
-    bassWave: 'tri',
-    swing: 0.04,
-    lead: nList(
-      'C5 - E5 G5 A5 - G5 E5   D5 - F5 A5 G5 - E5 - ' +
-      'C5 - E5 G5 C6 - B5 A5   G5 - E5 D5 C5 - - - ' +
-      'F5 - A5 C6 B5 - A5 G5   E5 - G5 B5 A5 - G5 - ' +
-      'D5 - F5 A5 G5 - F5 E5   D5 - G5 B4 C5 - - -',
-    ),
-    harmony: nList(
-      'G4 - C5 E5 F5 - E5 C5   A4 - D5 F5 E5 - C5 - ' +
-      'G4 - C5 E5 G5 - F5 E5   D5 - C5 B4 G4 - - - ' +
-      'C5 - F5 A5 G5 - F5 E5   C5 - E5 G5 F5 - E5 - ' +
-      'A4 - D5 F5 E5 - D5 C5   B4 - D5 G4 G4 - - -',
-    ),
-    bass: nList(
-      'C3 G2 C3 G2   D3 A2 G2 B2 ' +
-      'C3 G2 A2 E2   G2 D3 C3 G2 ' +
-      'F2 C3 G2 D3   E2 B2 A2 E2 ' +
-      'D3 A2 F2 C3   G2 B2 C3 -',
-    ),
-    chords: [
-      ['C4', 'E4', 'G4'], ['C4', 'E4', 'G4'], ['D4', 'F4', 'A4'], ['G3', 'B3', 'D4'],
-      ['C4', 'E4', 'G4'], ['A3', 'C4', 'E4'], ['G3', 'B3', 'D4'], ['C4', 'E4', 'G4'],
-      ['F3', 'A3', 'C4'], ['G3', 'B3', 'D4'], ['E3', 'G3', 'B3'], ['A3', 'C4', 'E4'],
-      ['D4', 'F4', 'A4'], ['F3', 'A3', 'C4'], ['G3', 'B3', 'D4'], ['C4', 'E4', 'G4'],
-    ].map((c) => c.map(note)),
-    drumPattern: 'K.h.S.hK K.h.S.hk',
-  },
-  // La cazuela de fabada — bouncy Asturian-inspired folk jig in G major
-  faba: {
-    bpm: 144,
-    leadWave: 'square',
-    harmonyWave: 'tri',
-    bassWave: 'tri',
-    swing: 0.06,
-    lead: nList(
-      'G5 A5 B5 G5 C6 - B5 A5   G5 F#5 E5 D5 E5 - G5 - ' +
-      'A5 B5 C6 A5 D6 - C6 B5   A5 G5 F#5 E5 D5 - - - ' +
-      'B5 - G5 A5 B5 D6 C6 B5   A5 - F#5 G5 A5 C6 B5 A5 ' +
-      'G5 A5 B5 C6 D6 - B5 G5   A5 - F#5 D5 G5 - - -',
-    ),
-    harmony: nList(
-      'D5 - G5 D5 G5 - G5 F#5  D5 - B4 B4 C5 - E5 - ' +
-      'F#5 - A5 F#5 A5 - A5 G5 F#5 - D5 C5 B4 - - - ' +
-      'G5 - D5 F#5 G5 B5 A5 G5 F#5 - D5 E5 F#5 A5 G5 F#5 ' +
-      'D5 - G5 A5 B5 - G5 D5   F#5 - D5 A4 D5 - - -',
-    ),
-    bass: nList(
-      'G2 D3 C3 G2   G2 D3 E2 B2 ' +
-      'D3 A2 D3 F#2  A2 E2 D3 A2 ' +
-      'G2 B2 C3 G2   D3 A2 D3 F#2 ' +
-      'G2 D3 B2 G2   D3 A2 G2 -',
-    ),
-    chords: [
-      ['G3', 'B3', 'D4'], ['C4', 'E4', 'G4'], ['G3', 'B3', 'D4'], ['E3', 'G3', 'B3'],
-      ['D4', 'F#4', 'A4'], ['D4', 'F#4', 'A4'], ['A3', 'C4', 'E4'], ['D4', 'F#4', 'A4'],
-      ['G3', 'B3', 'D4'], ['C4', 'E4', 'G4'], ['D4', 'F#4', 'A4'], ['D4', 'F#4', 'A4'],
-      ['G3', 'B3', 'D4'], ['B3', 'D4', 'G4'], ['D4', 'F#4', 'A4'], ['G3', 'B3', 'D4'],
-    ].map((c) => c.map(note)),
-    drumPattern: 'K.hS.hK. K.hS.hkh',
-  },
-  // La taquería — festive fiery harmonic groove in D harmonic minor / A7
-  mexican: {
-    bpm: 140,
-    leadWave: 'saw',
-    harmonyWave: 'pulse25',
-    bassWave: 'tri',
-    swing: 0.03,
-    lead: nList(
-      'A5 - Bb5 A5 G5 - F5 E5   D5 - F5 A5 D6 - - - ' +
-      'C#6 - D6 C#6 Bb5 - A5 G5 A5 - - - - - - - ' +
-      'D6 - A5 F5 E5 - G5 Bb5   A5 - G5 F5 E5 - A4 - ' +
-      'F5 - G5 A5 Bb5 - A5 G5   F5 - E5 C#5 D5 - - -',
-    ),
-    harmony: nList(
-      'F5 - G5 F5 E5 - D5 C#5  A4 - D5 F5 A5 - - - ' +
-      'A5 - Bb5 A5 G5 - F5 E5  E5 - - - - - - - ' +
-      'A5 - F5 D5 C#5 - E5 G5  F5 - E5 D5 C#5 - - - ' +
-      'D5 - E5 F5 G5 - F5 E5   D5 - C#5 A4 A4 - - -',
-    ),
-    bass: nList(
-      'D3 A2 D3 A2   D3 A2 F2 A2 ' +
-      'A2 E2 A2 E2   A2 C#3 E3 A2 ' +
-      'D3 A2 G2 Bb2  A2 E2 A2 C#3 ' +
-      'Bb2 F2 G2 D3  A2 E2 D3 -',
-    ),
-    chords: [
-      ['D4', 'F4', 'A4'], ['D4', 'F4', 'A4'], ['D4', 'F4', 'A4'], ['D4', 'F4', 'A4'],
-      ['A3', 'C#4', 'E4'], ['A3', 'C#4', 'E4'], ['A3', 'C#4', 'E4'], ['A3', 'C#4', 'E4'],
-      ['D4', 'F4', 'A4'], ['G3', 'Bb3', 'D4'], ['A3', 'C#4', 'E4'], ['A3', 'C#4', 'E4'],
-      ['Bb3', 'D4', 'F4'], ['G3', 'Bb3', 'D4'], ['A3', 'C#4', 'E4'], ['D4', 'F4', 'A4'],
-    ].map((c) => c.map(note)),
-    drumPattern: 'K.hkS.hK .hK.S.hk',
-  },
-  // El llagar de sidra — brisk sparkling ciderhouse dance in F major
-  sidra: {
-    bpm: 148,
-    leadWave: 'pulse25',
-    harmonyWave: 'square',
-    bassWave: 'tri',
-    swing: 0.05,
-    lead: nList(
-      'F5 - G5 A5 C6 A5 G5 F5   Bb5 - A5 G5 A5 - - - ' +
-      'C6 - D6 C6 Bb5 A5 G5 F5  E5 - G5 Bb5 C6 - - - ' +
-      'A5 - F5 G5 A5 C6 D6 C6   Bb5 - G5 A5 Bb5 - D6 - ' +
-      'C6 A5 F5 G5 A5 - G5 E5   F5 - C5 A4 F5 - - -',
-    ),
-    harmony: nList(
-      'C5 - E5 F5 A5 F5 E5 C5   G5 - F5 E5 F5 - - - ' +
-      'A5 - Bb5 A5 G5 F5 E5 D5  C5 - E5 G5 A5 - - - ' +
-      'F5 - C5 E5 F5 A5 Bb5 A5  G5 - D5 F5 G5 - Bb5 - ' +
-      'A5 F5 C5 E5 F5 - E5 C5   C5 - A4 F4 C5 - - -',
-    ),
-    bass: nList(
-      'F2 C3 F2 A2   Bb2 F2 F2 C3 ' +
-      'F2 C3 Bb2 F2  C3 G2 C3 E2 ' +
-      'F2 C3 A2 F2   Bb2 F2 G2 D3 ' +
-      'F2 C3 C3 G2   F2 C3 F2 -',
-    ),
-    chords: [
-      ['F3', 'A3', 'C4'], ['F3', 'A3', 'C4'], ['Bb3', 'D4', 'F4'], ['F3', 'A3', 'C4'],
-      ['F3', 'A3', 'C4'], ['Bb3', 'D4', 'F4'], ['C4', 'E4', 'G4'], ['C4', 'E4', 'G4'],
-      ['F3', 'A3', 'C4'], ['A3', 'C4', 'F4'], ['Bb3', 'D4', 'F4'], ['G3', 'Bb3', 'D4'],
-      ['F3', 'A3', 'C4'], ['C4', 'E4', 'G4'], ['F3', 'A3', 'C4'], ['F3', 'A3', 'C4'],
-    ].map((c) => c.map(note)),
-    drumPattern: 'K.hS K.hS K.hS KhSS',
-  },
-  // La mansión — playful spooky minor-key boss groove in E minor
-  papita: {
-    bpm: 128,
-    leadWave: 'square',
-    harmonyWave: 'saw',
-    bassWave: 'pulse25',
-    swing: 0.02,
-    lead: nList(
-      'E5 - G5 B5 A#5 B5 G5 -   E5 - F#5 G5 A5 - - - ' +
-      'B5 - C6 B5 A5 - G5 F#5   E5 - B4 D#5 E5 - - - ' +
-      'G5 - B5 E6 D#6 - C6 B5   A5 - C6 E6 D#6 - B5 - ' +
-      'C6 B5 A5 G5 F#5 - A5 D#5 E5 - - - - - - -',
-    ),
-    harmony: nList(
-      'B4 - E5 G5 F#5 G5 E5 -   B4 - D5 E5 F#5 - - - ' +
-      'G5 - A5 G5 F#5 - E5 D#5  B4 - G4 B4 B4 - - - ' +
-      'E5 - G5 B5 B5 - A5 G5    F#5 - A5 C6 B5 - G5 - ' +
-      'A5 G5 F#5 E5 D#5 - F#5 B4 B4 - - - - - - -',
-    ),
-    bass: nList(
-      'E2 B2 E2 B2   C2 G2 D2 A2 ' +
-      'G2 D3 A2 E2   B2 F#2 E2 B2 ' +
-      'E2 B2 C2 G2   A2 E2 B2 F#2 ' +
-      'C2 G2 B2 D#2  E2 B2 E2 -',
-    ),
-    chords: [
-      ['E3', 'G3', 'B3'], ['E3', 'G3', 'B3'], ['C3', 'E3', 'G3'], ['D3', 'F#3', 'A3'],
-      ['G3', 'B3', 'D4'], ['A3', 'C4', 'E4'], ['B3', 'D#4', 'F#4'], ['E3', 'G3', 'B3'],
-      ['E3', 'G3', 'B3'], ['C3', 'E3', 'G3'], ['A3', 'C4', 'E4'], ['B3', 'D#4', 'F#4'],
-      ['C3', 'E3', 'G3'], ['B3', 'D#4', 'F#4'], ['E3', 'G3', 'B3'], ['E3', 'G3', 'B3'],
-    ].map((c) => c.map(note)),
-    drumPattern: 'K..h S.hK K.h. S.hh',
-  },
-  // Colinas de la Patrulla — bright, bouncy sunny platformer theme in G/C major
-  colinas: {
-    bpm: 150,
-    leadWave: 'square',
-    harmonyWave: 'pulse25',
-    bassWave: 'tri',
-    swing: 0.04,
-    lead: nList(
-      'E5 G5 A5 G5 C6 - B5 G5   F5 A5 G5 E5 D5 - - - ' +
-      'E5 G5 B5 A5 D6 - C6 A5   G5 E5 F5 D5 C5 - - - ' +
-      'A5 - C6 B5 G5 - E5 G5    A5 - F5 G5 E5 - C5 - ' +
-      'D5 F5 A5 B5 C6 - A5 G5   F5 - D5 B4 C5 - - -',
-    ),
-    harmony: nList(
-      'C5 E5 F5 E5 G5 - G5 E5   D5 F5 E5 C5 B4 - - - ' +
-      'C5 E5 G5 F5 A5 - G5 F5   E5 C5 D5 B4 G4 - - - ' +
-      'F5 - A5 G5 E5 - C5 E5    F5 - D5 E5 C5 - G4 - ' +
-      'B4 D5 F5 G5 A5 - F5 E5   D5 - B4 G4 G4 - - -',
-    ),
-    bass: nList(
-      'C3 G2 F2 G2   C3 G2 G2 D3 ' +
-      'C3 E2 F2 C3   G2 D3 C3 G2 ' +
-      'F2 C3 C3 G2   F2 D3 C3 G2 ' +
-      'D3 G2 F2 C3   G2 D3 C3 -',
-    ),
-    chords: [
-      ['C4', 'E4', 'G4'], ['F3', 'A3', 'C4'], ['C4', 'E4', 'G4'], ['G3', 'B3', 'D4'],
-      ['C4', 'E4', 'G4'], ['F3', 'A3', 'C4'], ['G3', 'B3', 'D4'], ['C4', 'E4', 'G4'],
-      ['F3', 'A3', 'C4'], ['C4', 'E4', 'G4'], ['F3', 'A3', 'C4'], ['C4', 'E4', 'G4'],
-      ['D4', 'F4', 'A4'], ['F3', 'A3', 'C4'], ['G3', 'B3', 'D4'], ['C4', 'E4', 'G4'],
-    ].map((c) => c.map(note)),
-    drumPattern: 'K.hS K.hK K.hS Khhk',
-  },
-};
 
-const STAGE_MUSIC: Record<StageId, StageMusicDef> = {
-  ...STAGE_MUSIC_BASE,
-  colina: { ...STAGE_MUSIC_BASE.colinas, bpm: 134 },
-  playa: { ...STAGE_MUSIC_BASE.banana, bpm: 126 },
-  ruinas: { ...STAGE_MUSIC_BASE.papita, bpm: 104 },
-};
+// ---------------------------------------------------------------------------
+// Main background theme: an ORIGINAL theatrical piano rock-opera, written for
+// this game. It borrows only the broad idea of contrasted sections (piano
+// ballad -> operatic choir/claps -> hard-rock burst -> quiet coda); melody,
+// harmony and arrangement are new and quote nothing.
+// 28 bars of 4/4 at 92 bpm (~73 s loop), synthesized note by note.
+// ---------------------------------------------------------------------------
+
+type Voice = 'piano' | 'choir' | 'guitar' | 'bass' | 'kick' | 'snare' | 'hat' | 'clap';
+
+interface NoteEvent {
+  t: number;      // start, seconds
+  dur: number;    // seconds
+  freq: number;   // 0 for drums
+  voice: Voice;
+  vol: number;
+}
+
+// Chord per bar: [root, third, fifth] as note names (D minor, theatrical).
+const THEME_CHORDS: string[][] = [
+  // A. Piano ballad (bars 1-8)
+  ['D3', 'F3', 'A3'], ['G3', 'Bb3', 'D4'], ['A2', 'C#3', 'E3'], ['D3', 'F3', 'A3'],
+  ['F3', 'A3', 'C4'], ['C3', 'E3', 'G3'], ['G3', 'Bb3', 'D4'], ['A2', 'C#3', 'E3'],
+  // B. Operatic choir + claps (bars 9-16)
+  ['D3', 'F3', 'A3'], ['D3', 'F3', 'A3'], ['Bb2', 'D3', 'F3'], ['A2', 'C#3', 'E3'],
+  ['G3', 'Bb3', 'D4'], ['Eb3', 'G3', 'Bb3'], ['D3', 'F3', 'A3'], ['A2', 'C#3', 'E3'],
+  // C. Rock burst (bars 17-24)
+  ['D3', 'F3', 'A3'], ['D3', 'F3', 'A3'], ['Bb2', 'D3', 'F3'], ['C3', 'E3', 'G3'],
+  ['D3', 'F3', 'A3'], ['G3', 'Bb3', 'D4'], ['A2', 'C#3', 'E3'], ['A2', 'C#3', 'E3'],
+  // D. Quiet coda (bars 25-28)
+  ['D3', 'F3', 'A3'], ['G3', 'Bb3', 'D4'], ['A2', 'C#3', 'E3'], ['D3', 'F3', 'A3'],
+];
+
+// Original lead melody, eighth notes, one string per section.
+const THEME_MELODY_A = nList(
+  'A4 - F4 G4 A4 - D5 -   Bb4 - G4 A4 Bb4 - A4 - ' +
+  'E5 - C#5 D5 E5 - A4 -  D5 - F5 E5 D5 - C#5 - ' +
+  'F5 - E5 D5 C5 - A4 -   G4 - Bb4 C5 D5 - E5 - ' +
+  'F5 - E5 C#5 D5 - - -   E5 - D5 C#5 A4 - - -',
+);
+const THEME_MELODY_B = nList(
+  'D5 - - A4 F4 - A4 -    D5 - - F5 E5 - D5 - ' +
+  'Bb4 - - D5 C5 - Bb4 -  A4 - C#5 E5 A5 - - - ' +
+  'G5 - - D5 Bb4 - D5 -   Eb5 - - Bb4 G4 - Bb4 - ' +
+  'A5 - G5 F5 E5 - D5 -   C#5 - E5 A4 E5 - - -',
+);
+const THEME_MELODY_C = nList(
+  'D5 D5 F5 D5 A5 G5 F5 E5  D5 D5 F5 D5 E5 F5 G5 - ' +
+  'Bb4 Bb4 D5 Bb4 F5 E5 D5 C5 C5 C5 E5 G5 E5 - - - ' +
+  'D5 D5 F5 D5 A5 G5 F5 E5  G5 - F5 E5 D5 - Bb4 - ' +
+  'A4 C#5 E5 A5 G5 F5 E5 D5 C#5 - E5 - A4 - - -',
+);
+const THEME_MELODY_D = nList(
+  'F4 - A4 D5 - C#5 -     Bb4 - A4 G4 F4 - E4 - ' +
+  'E4 - G4 C#5 - A4 -     D5 - - - A4 - - -',
+);
+
+function buildThemeEvents(): { events: NoteEvent[]; totalDur: number } {
+  const bpm = 92;
+  const beat = 60 / bpm;
+  const eighth = beat / 2;
+  const bars = THEME_CHORDS.length;
+  const events: NoteEvent[] = [];
+  const add = (t: number, dur: number, freq: number, voice: Voice, vol: number) =>
+    events.push({ t, dur, freq, voice, vol });
+  const up = (f: number, semis: number) => f * Math.pow(2, semis / 12);
+
+  const melodies = [THEME_MELODY_A, THEME_MELODY_B, THEME_MELODY_C, THEME_MELODY_D];
+  const sectionStartBar = [0, 8, 16, 24];
+
+  for (let bar = 0; bar < bars; bar++) {
+    const bt = bar * 4 * beat;
+    const chord = THEME_CHORDS[bar].map(note);
+    const [root, third, fifth] = chord;
+    const section = bar < 8 ? 0 : bar < 16 ? 1 : bar < 24 ? 2 : 3;
+
+    if (section === 0 || section === 3) {
+      // Piano ballad / coda: rolling arpeggio + soft bass on 1 and 3.
+      const arp = [root, fifth, up(root, 12), up(third, 12), up(fifth, 12), up(third, 12), up(root, 12), fifth];
+      const vol = section === 0 ? 0.16 : 0.13;
+      arp.forEach((f, i) => add(bt + i * eighth, beat * 1.6, f, 'piano', vol));
+      add(bt, beat * 1.8, root / 2, 'bass', 0.20);
+      add(bt + 2 * beat, beat * 1.8, fifth / 2, 'bass', 0.15);
+      if (section === 0 && bar >= 4) {
+        add(bt + beat, beat * 0.4, 0, 'hat', 0.05);
+        add(bt + 3 * beat, beat * 0.4, 0, 'hat', 0.05);
+      }
+    } else if (section === 1) {
+      // Operatic: staccato choir chord stabs, piano octaves, claps on 2 & 4.
+      const stabBeats = bar % 2 === 0 ? [0, 1.5, 2, 3.5] : [0, 1, 2.5, 3];
+      for (const sb of stabBeats) {
+        for (const f of [up(root, 12), up(third, 12), up(fifth, 12)]) {
+          add(bt + sb * beat, beat * 0.55, f, 'choir', 0.11);
+        }
+        add(bt + sb * beat, beat * 0.7, root / 2, 'piano', 0.20);
+        add(bt + sb * beat, beat * 0.7, root, 'piano', 0.14);
+      }
+      add(bt + beat, beat * 0.5, 0, 'clap', 0.16);
+      add(bt + 3 * beat, beat * 0.5, 0, 'clap', 0.16);
+      add(bt, beat * 0.5, 0, 'kick', 0.22);
+      add(bt + 2 * beat, beat * 0.5, 0, 'kick', 0.22);
+      // Rising piano run into the rock section.
+      if (bar === 15) {
+        const run = nList('D4 E4 F4 G4 A4 Bb4 C#5 D5');
+        run.forEach((f, i) => add(bt + i * eighth, beat, f, 'piano', 0.18));
+      }
+    } else {
+      // Rock burst: driving eighth-note bass, power-chord chugs, full kit.
+      for (let i = 0; i < 8; i++) {
+        add(bt + i * eighth, eighth * 0.95, root / 2, 'bass', 0.26);
+        if (i % 2 === 0) {
+          add(bt + i * eighth, eighth * 1.4, root, 'guitar', 0.13);
+          add(bt + i * eighth, eighth * 1.4, fifth, 'guitar', 0.11);
+          add(bt + i * eighth, eighth * 1.4, up(root, 12), 'guitar', 0.09);
+        }
+        add(bt + i * eighth, eighth * 0.5, 0, 'hat', i % 2 ? 0.07 : 0.045);
+      }
+      add(bt, beat * 0.5, 0, 'kick', 0.34);
+      add(bt + 2 * beat, beat * 0.5, 0, 'kick', 0.34);
+      add(bt + 2.5 * beat, beat * 0.5, 0, 'kick', 0.26);
+      add(bt + beat, beat * 0.5, 0, 'snare', 0.22);
+      add(bt + 3 * beat, beat * 0.5, 0, 'snare', 0.22);
+      if (bar === 23) {
+        // Drum fill down to the coda.
+        for (let i = 0; i < 8; i++) add(bt + 2 * beat + i * eighth * 0.5, eighth * 0.4, 0, 'snare', 0.12 + i * 0.02);
+      }
+    }
+
+    // Lead melody on top (piano in A/D, choir+piano in B, guitar-ish in C).
+    const mel = melodies[section];
+    const localBar = bar - sectionStartBar[section];
+    for (let i = 0; i < 8; i++) {
+      const f = mel[localBar * 8 + i] ?? 0;
+      if (!f) continue;
+      const t = bt + i * eighth;
+      if (section === 1) {
+        add(t, beat * 0.95, f, 'choir', 0.16);
+        add(t, beat * 0.8, f / 2, 'choir', 0.08);
+      } else if (section === 2) {
+        add(t, beat * 0.9, f, 'guitar', 0.15);
+        add(t, beat * 0.9, f, 'piano', 0.07);
+      } else {
+        add(t, beat * 1.7, f, 'piano', section === 0 ? 0.20 : 0.17);
+      }
+    }
+  }
+  return { events, totalDur: bars * 4 * beat };
+}
+
+function renderTheme(ctx: AudioContext): AudioBuffer {
+  const { events, totalDur } = buildThemeEvents();
+  const total = Math.floor(totalDur * SAMPLE_RATE);
+  const buf = ctx.createBuffer(1, total, SAMPLE_RATE);
+  const data = buf.getChannelData(0);
+  const seed = { v: 987654321 };
+
+  for (const ev of events) {
+    const start = Math.floor(ev.t * SAMPLE_RATE);
+    const n = Math.min(total - start, Math.floor(ev.dur * SAMPLE_RATE));
+    if (n <= 0) continue;
+    let phase = 0;
+    let prevNoise = 0;
+    for (let i = 0; i < n; i++) {
+      const lt = i / SAMPLE_RATE;
+      const ratio = i / n;
+      let v = 0;
+      switch (ev.voice) {
+        case 'piano': {
+          phase += (Math.PI * 2 * ev.freq) / SAMPLE_RATE;
+          const env = Math.exp(-2.6 * ratio) * Math.min(1, lt / 0.004);
+          v = (Math.sin(phase) + 0.45 * Math.sin(phase * 2) + 0.18 * Math.sin(phase * 3) + 0.06 * Math.sin(phase * 4)) * env;
+          break;
+        }
+        case 'choir': {
+          const vib = 1 + Math.sin(lt * Math.PI * 2 * 5.2) * 0.006 * Math.min(1, lt / 0.15);
+          phase += (Math.PI * 2 * ev.freq * vib) / SAMPLE_RATE;
+          const env = Math.min(1, lt / 0.07) * Math.min(1, (1 - ratio) / 0.25);
+          v = (Math.sin(phase) + 0.35 * Math.sin(phase * 2) + 0.12 * Math.sin(phase * 3)) * env;
+          break;
+        }
+        case 'guitar': {
+          phase += (Math.PI * 2 * ev.freq) / SAMPLE_RATE;
+          const env = Math.exp(-1.8 * ratio) * Math.min(1, lt / 0.003);
+          v = Math.tanh(Math.sin(phase) * 2.6 + Math.sin(phase * 2) * 0.7) * env * 0.8;
+          break;
+        }
+        case 'bass': {
+          phase += (Math.PI * 2 * ev.freq) / SAMPLE_RATE;
+          const env = Math.exp(-1.4 * ratio) * Math.min(1, lt / 0.005);
+          v = (Math.sin(phase) + 0.3 * Math.sin(phase * 2)) * env;
+          break;
+        }
+        case 'kick': {
+          const f = 130 - 88 * Math.min(1, lt / 0.12);
+          phase += (Math.PI * 2 * Math.max(40, f)) / SAMPLE_RATE;
+          v = Math.sin(phase) * Math.exp(-9 * lt);
+          break;
+        }
+        case 'snare': {
+          const noise = seededRand(seed);
+          v = (noise * 0.8 + Math.sin(lt * Math.PI * 2 * 190) * 0.35) * Math.exp(-14 * lt);
+          break;
+        }
+        case 'hat': {
+          const noise = seededRand(seed);
+          v = (noise - prevNoise) * 0.6 * Math.exp(-30 * lt);
+          prevNoise = noise;
+          break;
+        }
+        case 'clap': {
+          const noise = seededRand(seed);
+          const bursts = Math.exp(-40 * Math.abs(lt - 0.0)) + Math.exp(-40 * Math.abs(lt - 0.03)) + Math.exp(-16 * Math.abs(lt - 0.06));
+          v = (noise - prevNoise) * 0.5 * Math.min(1.4, bursts);
+          prevNoise = noise;
+          break;
+        }
+      }
+      data[start + i] += v * ev.vol;
+    }
+  }
+  // Soft limiting + tiny loop fades so the restart does not click.
+  const fadeN = Math.floor(0.02 * SAMPLE_RATE);
+  for (let i = 0; i < total; i++) {
+    const fade = Math.min(1, i / fadeN, (total - i) / fadeN);
+    data[i] = Math.tanh(data[i] * 1.1) * 0.82 * fade;
+  }
+  return buf;
+}
 
 export class SoundEngine {
   private ctx: AudioContext | null = null;
@@ -297,7 +305,7 @@ export class SoundEngine {
     this.sfxGain.gain.value = 0.44;
     this.sfxGain.connect(this.ctx.destination);
     this.musicGain = this.ctx.createGain();
-    this.musicGain.gain.value = 0.16;
+    this.musicGain.gain.value = 0.18;
     this.musicGain.connect(this.ctx.destination);
     this.buildSfx();
     this.unlocked = true;
@@ -310,10 +318,8 @@ export class SoundEngine {
   }
 
   public playMusicForStage(stageId: StageId): void {
-    if (this.currentStage === stageId && this.musicSource) return;
     this.currentStage = stageId;
-    if (!this.unlocked || this.muted) return;
-    this.stopMusic();
+    if (!this.unlocked || this.muted || this.musicSource) return;
     this.startMusic(stageId);
   }
 
@@ -346,7 +352,8 @@ export class SoundEngine {
     if (!this.ctx) return null;
     const cached = this.stageMusicBuffers.get(stageId);
     if (cached) return cached;
-    const buf = this.synthesizeStageTrack(STAGE_MUSIC[stageId]);
+    // Single main theme everywhere (menu and all stages), rendered once.
+    const buf = renderTheme(this.ctx);
     this.stageMusicBuffers.set(stageId, buf);
     return buf;
   }
@@ -414,95 +421,6 @@ export class SoundEngine {
       phase += (Math.PI * 2 * freqs[idx]) / SAMPLE_RATE;
       const env = Math.pow(1 - local, 0.85) * Math.pow(1 - i / total, 0.35);
       data[i] = Math.max(-1, Math.min(1, sampleWave(phase, wave) * env * vol));
-    }
-    return buf;
-  }
-
-  private synthesizeStageTrack(def: StageMusicDef): AudioBuffer {
-    const beat = 60 / def.bpm;
-    const eighthDur = beat * 0.5;
-    const sixteenthDur = beat * 0.25;
-    const bars = 8;
-    const total = Math.floor(beat * 4 * bars * SAMPLE_RATE);
-    const buf = this.ctx!.createBuffer(1, total, SAMPLE_RATE);
-    const data = buf.getChannelData(0);
-    const drums = def.drumPattern.replace(/\s+/g, '');
-    const noiseSeed = { v: 1337 };
-
-    let leadPhase = 0;
-    let harmPhase = 0;
-    let bassPhase = 0;
-    let arpPhase = 0;
-    let kickPhase = 0;
-
-    for (let i = 0; i < total; i++) {
-      const t = i / SAMPLE_RATE;
-      const beatPos = t / beat;
-      const eighthIdx = Math.floor(t / eighthDur) % def.lead.length;
-      const eighthFrac = (t % eighthDur) / eighthDur;
-      const swingOffset = eighthIdx % 2 === 1 ? def.swing : 0;
-      const quarterIdx = Math.floor(t / beat) % def.bass.length;
-      const quarterFrac = (t % beat) / beat;
-      const chordIdx = Math.floor(t / (beat * 2)) % def.chords.length;
-      const arpStep = Math.floor(t / sixteenthDur) % 3;
-      const arpFrac = (t % sixteenthDur) / sixteenthDur;
-      const drumIdx = Math.floor(t / sixteenthDur) % drums.length;
-      const drumChar = drums[drumIdx] ?? '.';
-      const drumFrac = (t % sixteenthDur) / sixteenthDur;
-
-      let v = 0;
-
-      // Lead melody with crisp envelope and gentle vibrato on sustained notes
-      const lf = def.lead[eighthIdx] ?? 0;
-      if (lf > 0 && eighthFrac >= swingOffset) {
-        const vib = 1 + Math.sin(t * 28) * 0.004 * Math.min(1, eighthFrac * 2);
-        leadPhase += (Math.PI * 2 * lf * vib) / SAMPLE_RATE;
-        const env = Math.pow(1 - Math.min(1, (eighthFrac - swingOffset) * 1.05), 0.55);
-        v += sampleWave(leadPhase, def.leadWave) * env * 0.25;
-      }
-
-      // Harmony / counter-melody
-      const hf = def.harmony[eighthIdx] ?? 0;
-      if (hf > 0) {
-        harmPhase += (Math.PI * 2 * hf) / SAMPLE_RATE;
-        const env = Math.pow(1 - eighthFrac, 0.72);
-        v += sampleWave(harmPhase, def.harmonyWave) * env * 0.12;
-      }
-
-      // Punchy bassline
-      const bf = def.bass[quarterIdx] ?? 0;
-      if (bf > 0) {
-        bassPhase += (Math.PI * 2 * bf) / SAMPLE_RATE;
-        const env = 0.75 * Math.pow(1 - quarterFrac, 0.35) + 0.25;
-        v += sampleWave(bassPhase, def.bassWave) * env * 0.32;
-      }
-
-      // Subtle chord arpeggiator shimmer
-      const chord = def.chords[chordIdx];
-      if (chord && chord.length > 0) {
-        const af = chord[arpStep % chord.length];
-        arpPhase += (Math.PI * 2 * af) / SAMPLE_RATE;
-        const env = Math.pow(1 - arpFrac, 1.2);
-        v += sampleWave(arpPhase, 'tri') * env * 0.095;
-      }
-
-      // Percussion (Kick, Snare, Hi-Hat)
-      if (drumChar === 'K') {
-        const kf = 140 - drumFrac * 96;
-        kickPhase += (Math.PI * 2 * Math.max(42, kf)) / SAMPLE_RATE;
-        v += Math.sin(kickPhase) * Math.pow(1 - drumFrac, 2.2) * 0.36;
-      } else if (drumChar === 'S') {
-        const n = seededRand(noiseSeed);
-        v += n * Math.pow(1 - drumFrac, 2.6) * 0.24;
-      } else if (drumChar === 'h' || drumChar === 'k') {
-        const n = seededRand(noiseSeed);
-        const level = drumChar === 'h' ? 0.09 : 0.14;
-        v += n * Math.pow(1 - drumFrac, 4.5) * level;
-      }
-
-      // Soft peak limiting + subtle fade-in/out to prevent loop clicks
-      const fade = Math.min(1, beatPos * 16, ((bars * 4) - beatPos) * 16);
-      data[i] = Math.tanh(v * 1.15) * 0.78 * Math.max(0, fade);
     }
     return buf;
   }

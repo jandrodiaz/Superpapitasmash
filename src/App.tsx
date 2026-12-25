@@ -624,6 +624,9 @@ export function App() {
             zIndex: 40,
             padding: 16,
             overflowY: 'auto',
+            // Menu may scroll vertically on short screens, but a double tap
+            // must never zoom the page.
+            touchAction: 'pan-y',
           }}
         >
           <div
